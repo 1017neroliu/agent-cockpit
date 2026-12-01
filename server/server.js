@@ -121,7 +121,7 @@ function notifyConfRead() {
 	const def = {
 		terminal: "no", local_sound: "yes", desktop_popup: "yes",
 		bark: "no", bark_key: "", wled: "no", wled_ip: "",
-		min_task_seconds: "180", agents: "", sound_done: "", sound_stuck: "",
+		presence: "present", min_task_seconds: "180", agents: "", sound_done: "", sound_stuck: "",
 	};
 	let text = "";
 	try {
@@ -564,8 +564,9 @@ async function buildState() {
 
 // ---------------------------------------------------------------- 写操作
 async function saveNotifyConf(conf) {
+	if (conf.presence !== undefined && !["present", "away"].includes(conf.presence)) throw new Error("无效工作模式");
 	// 逐键委托给 agent-notify 核心(与 CLI 行为完全一致)
-	const keys = ["terminal", "local_sound", "desktop_popup", "bark", "bark_key", "wled", "wled_ip", "min_task_seconds", "agents", "sound_done", "sound_stuck"];
+	const keys = ["presence", "terminal", "local_sound", "desktop_popup", "bark", "bark_key", "wled", "wled_ip", "min_task_seconds", "agents", "sound_done", "sound_stuck"];
 	for (const k of keys) {
 		if (conf[k] !== undefined) await notifySet(k, String(conf[k]));
 	}
@@ -950,7 +951,13 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (route === "/api/notify/mode" && req.method === "POST") {
 			const body = await readBody(req);
-			const r = await run("bash", [P.agentNotifyCore, "mode", String(body.mode || "")]);
+			const mode = String(body.mode || "");
+			if (!["present", "away", "phone", "local", "all", "off"].includes(mode)) return json(res, 400, { ok: false, error: "无效模式" });
+			if (mode === "present" || mode === "away") {
+				await notifySet("presence", mode);
+				return json(res, 200, { ok: true, output: mode === "away" ? "已切换到离开电脑模式" : "已切换到在电脑前模式" });
+			}
+			const r = await run("bash", [P.agentNotifyCore, "mode", mode]);
 			return json(res, r.ok ? 200 : 400, { ok: r.ok, output: r.stdout || r.stderr });
 		}
 

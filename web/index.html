@@ -143,6 +143,14 @@ pre.report.show { display: block; }
   <!-- ============ 通知 ============ -->
   <section class="view" id="view-notify">
     <div class="card">
+      <h2 style="margin-bottom:4px">工作模式</h2>
+      <div class="row" style="margin-bottom:12px">
+        <button id="mode-present" class="btn" onclick="setMode('present')">💻 在电脑前</button>
+        <button id="mode-away" class="btn" onclick="setMode('away')">🚶 离开电脑</button>
+        <span id="presence-status" class="badge"></span>
+      </div>
+      <div class="muted" style="margin-bottom:12px">在电脑前：保留当前提醒策略。离开电脑：每轮结束均提醒，包含状态标记和当前对话最后 10 行内容；等待输入立即提醒。切换不会改动下方通知通道。</div>
+      <div class="muted" id="away-channel-hint" style="margin-bottom:14px"></div>
       <h2 style="margin-bottom:4px">通知通道</h2>
       <div class="muted" style="margin-bottom:14px">配置对所有 agent 生效,保存后立即生效,无需重启。来源:~/.agent-notify/notify.conf</div>
       <div class="grid cols2" id="notify-channels"></div>
@@ -151,7 +159,7 @@ pre.report.show { display: block; }
     <div class="grid cols2">
       <div class="card">
         <h2 style="margin-bottom:4px">提醒策略</h2>
-        <div class="muted" style="margin-bottom:12px">只有跑超过最短时长的任务才提醒「完成」,短对话静音;「卡住」提醒不受此限制(Codex 除外)</div>
+        <div class="muted" style="margin-bottom:12px">在电脑前模式按最短时长提醒完成；离开模式忽略时长阈值。事件覆盖取决于 agent：Pi 支持完成/错误/中断/等待输入；Claude、Codex 仅能提醒其 hook 提供的事件，进程被强杀时无法保证通知。</div>
         <div class="field">
           <label>任务完成提醒的最短时长(秒,0 = 每轮都提醒)</label>
           <input type="number" id="f-min_task_seconds" min="0">
@@ -322,6 +330,13 @@ const CHANNELS = [
 
 function renderNotify() {
   const c = S.notify.conf;
+  const away = c.presence === "away";
+  $("presence-status").textContent = away ? "当前：离开电脑" : "当前：在电脑前";
+  $("mode-present").classList.toggle("primary", !away);
+  $("mode-away").classList.toggle("primary", away);
+  $("away-channel-hint").textContent = away && (c.bark !== "yes" || !c.bark_key)
+    ? "手机推送尚未就绪：请启用 Bark 并填写 Key，保存后发送测试通知。"
+    : "手机接收需启用 Bark；输出内容会随通知发送到已启用的通道。";
   const wrap = $("notify-channels");
   wrap.innerHTML = "";
   for (const ch of CHANNELS) {

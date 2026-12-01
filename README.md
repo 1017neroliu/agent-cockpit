@@ -24,7 +24,11 @@ agent-cockpit         # 启动并打开浏览器(http://127.0.0.1:8621)
 - 五条通道开关(本机音效 / 桌面弹窗 / 终端 OSC / Bark 推送 / WLED 灯带)+ 各通道参数(Bark key、灯带 IP、音效文件)
 - 提醒策略:任务完成提醒的最短时长(`min_task_seconds`)
 - 按 agent 静音/恢复(对应配置里的 `agents=`)
-- 模式快捷切换(phone / local / all / off)
+- 工作模式：在电脑前（默认，保留原策略）/ 离开电脑（每轮结束提醒，带状态和当前对话最后 10 行内容）
+- 通知通道快捷切换(phone / local / all / off)，与工作模式独立
+- 离开模式的手机接收需要启用 Bark 并配置 Key；输出会发送到已启用的通道
+- Pi 支持完成、错误、中断、等待输入；Claude 的 Stop/Notification 和 Codex 的 notify 仅覆盖其上游提供的事件，强杀/断电无法保证通知
+- Linux/macOS 通知核心及适配器需要同步升级旁边的 `agent-notify` 项目；Pi 扩展更新后需 `/reload` 或新开会话
 - 按 agent 发送测试通知,逐通道显示 ✓/✗ 报告
 - 保存只改动有变化的项,立即生效,无需重启任何 agent
 
