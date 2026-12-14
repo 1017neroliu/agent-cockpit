@@ -27,6 +27,9 @@ const crypto = require("node:crypto");
 const { execFile, spawn } = require("node:child_process");
 
 const { checkModel } = require("./model-check");
+const { parseSkillText } = require("./skill-meta");
+const { createConfigEditor } = require("./config-editor");
+const { createUndoStore } = require("./undo");
 
 const VERSION = "1.0.0";
 const HOME = os.homedir();
@@ -81,11 +84,13 @@ async function writeFileSafe(file, content) {
 	await fsp.mkdir(path.dirname(file), { recursive: true });
 	try {
 		await fsp.copyFile(file, file + ".bak-cockpit");
+		await fsp.chmod(file + ".bak-cockpit", 0o600);
 	} catch {
 		/* 首次创建无备份 */
 	}
 	const tmp = file + ".tmp-cockpit";
-	await fsp.writeFile(tmp, content, "utf8");
+	await fsp.writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+	await fsp.chmod(tmp, 0o600);
 	await fsp.rename(tmp, file);
 }
 
@@ -271,7 +276,8 @@ function insertProviderBlock(text, block) {
 /** 写盘前用 python3+toml 校验生成的 TOML(环境无 toml 包时跳过) */
 async function validateTomlText(text) {
 	const tmp = P.codexConfig + ".tmp-validate";
-	await fsp.writeFile(tmp, text, "utf8");
+	await fsp.writeFile(tmp, text, { encoding: "utf8", mode: 0o600 });
+	await fsp.chmod(tmp, 0o600);
 	const r = await run("python3", ["-c", "import sys, toml; toml.load(sys.argv[1])", tmp]);
 	await fsp.rm(tmp, { force: true });
 	if ((r.stderr || "").includes("No module named")) return; // 环境没装 toml 包,不阻塞
@@ -280,26 +286,8 @@ async function validateTomlText(text) {
 
 // ---------------------------------------------------------------- Skills / 扩展发现
 function parseSkillMd(file) {
-	try {
-		const text = fs.readFileSync(file, "utf8");
-		const fm = text.match(/^---\n([\s\S]*?)\n---/);
-		const meta = {};
-		if (fm) {
-			for (const line of fm[1].split("\n")) {
-				const kv = line.match(/^([A-Za-z_]+)\s*:\s*(.*)$/);
-				if (kv) meta[kv[1]] = kv[2].trim();
-			}
-		}
-		// 没有元数据时用第一个标题
-		const h1 = text.match(/^#\s+(.+)$/m);
-		return {
-			name: meta.name || "",
-			description: meta.description || "",
-			fallbackTitle: h1 ? h1[1] : "",
-		};
-	} catch {
-		return { name: "", description: "", fallbackTitle: "" };
-	}
+	try { return parseSkillText(fs.readFileSync(file, "utf8")); }
+	catch { return { name: "", description: "描述读取失败，请检查 SKILL.md", fallbackTitle: "" }; }
 }
 
 function listSkills(dir, source) {
@@ -320,7 +308,7 @@ function listSkills(dir, source) {
 			continue; // 失效链接等
 		}
 		const disabled = e.name.endsWith(".disabled");
-		if (e.isFile() && e.name.endsWith(".md")) {
+		if (e.isFile() && /\.md(\.disabled)?$/.test(e.name)) {
 			const meta = parseSkillMd(full);
 			const id = e.name.replace(/\.md(\.disabled)?$/, "");
 			// id = 目录/文件名,停用/启用/删除的稳定标识;name = 显示名(frontmatter 优先,兜底 id)。
@@ -450,13 +438,13 @@ async function listCodexMcp() {
 
 // ---------------------------------------------------------------- 状态聚合
 async function buildState() {
-	const state = { cockpit: { version: VERSION, port: PORT }, agents: {}, notify: {}, shared: {} };
+	const state = { updatedAt: new Date().toISOString(), cockpit: { version: VERSION, port: PORT }, agents: {}, notify: {}, shared: {} };
 
 	// agent-notify
 	const nc = notifyConfRead();
 	state.notify = {
 		installed: fs.existsSync(P.agentNotifyCore),
-		conf: nc.conf,
+		conf: { ...nc.conf, bark_key: maskKey(nc.conf.bark_key) },
 		confExists: nc.exists,
 		enabledAgents: nc.conf.agents ? nc.conf.agents.split(",").map((s) => s.trim()).filter(Boolean) : [],
 	};
@@ -900,8 +888,9 @@ function skillDirsFor(agent) {
 	return [];
 }
 
-async function manageSkill(agent, action, name) {
-	const dirs = skillDirsFor(agent);
+async function manageSkill(agent, action, name, source) {
+	let dirs = skillDirsFor(agent);
+	if (source) dirs = dirs.filter((dir) => source === "共享" || source === "shared" ? dir === P.sharedSkillsDir : dir !== P.sharedSkillsDir);
 	if (!dirs.length) throw new Error("未知 agent: " + agent);
 	// 校验 name:空串会让 path.join(dir, "") 直接返回 skills 根目录,导致 disable 把整个
 	// skills 目录改名、delete 整个删光(2026-09-20 事故根因:SKILL.md 无 name 字段时列表项 name 为空)
@@ -920,8 +909,7 @@ async function manageSkill(agent, action, name) {
 		case "delete": {
 			const target = findEntry();
 			if (!target) throw new Error("未找到: " + name);
-			await fsp.rm(target, { recursive: true, force: true });
-			return { deleted: target };
+			return await undoStore.remove(target);
 		}
 		case "disable": {
 			const target = findEntry();
@@ -952,19 +940,18 @@ async function manageSkill(agent, action, name) {
 }
 
 async function deletePiExtension(name) {
-	const f1 = path.join(P.piExtDir, name + ".ts");
-	const f2 = path.join(P.piExtDir, name);
-	if (fs.existsSync(f1)) {
-		await writeFileSafe(f1, await fsp.readFile(f1, "utf8")); // 删除前也留备份
-		await fsp.rm(f1, { force: true });
-		return { deleted: f1 };
-	}
-	if (fs.existsSync(f2)) {
-		await fsp.rm(f2, { recursive: true, force: true });
-		return { deleted: f2 };
+	if (typeof name !== "string" || !/^[\w][\w.-]*$/.test(name)) throw new Error("无效扩展名称");
+	for (const file of [path.join(P.piExtDir, name + ".ts"), path.join(P.piExtDir, name)]) {
+		try { await fsp.lstat(file); } catch { continue; }
+		return await undoStore.remove(file);
 	}
 	throw new Error("未找到扩展: " + name);
 }
+
+const configPaths = () => [P.agentNotifyConf, P.piSettings, P.piModels, P.piAuth, P.claudeSettings, P.claudeProviders, P.codexConfig, P.codexAuth, P.codexProfileGlm, P.codexProfileKrill];
+const configEditor = createConfigEditor({ files: configPaths, authFiles: [P.piAuth, P.codexAuth], writeFileSafe, validateToml: validateTomlText });
+const undoStore = createUndoStore(path.join(HOME, ".agent-cockpit", "trash"), writeFileSafe);
+const providerFiles = { pi: P.piModels, "claude-code": P.claudeProviders, codex: P.codexConfig };
 
 // ---------------------------------------------------------------- HTTP 服务
 function json(res, code, obj) {
@@ -1000,9 +987,9 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			return res.end(html);
 		}
-		if (req.method === "GET" && route === "/model-check.js") {
-			res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
-			return res.end(await fsp.readFile(path.join(WEB_DIR, "model-check.js"), "utf8"));
+		if (req.method === "GET" && ["/model-check.js", "/cockpit.js", "/cockpit.css"].includes(route)) {
+			res.writeHead(200, { "Content-Type": route.endsWith(".css") ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8" });
+			return res.end(await fsp.readFile(path.join(WEB_DIR, route.slice(1)), "utf8"));
 		}
 		if (req.method === "GET" && route === "/api/state") {
 			return json(res, 200, await buildState());
@@ -1012,7 +999,7 @@ const server = http.createServer(async (req, res) => {
 		if (route === "/api/notify/conf" && req.method === "PUT") {
 			const body = await readBody(req);
 			await saveNotifyConf(body.conf || body);
-			return json(res, 200, { ok: true, conf: notifyConfRead().conf });
+			return json(res, 200, { ok: true, conf: { ...notifyConfRead().conf, bark_key: maskKey(notifyConfRead().conf.bark_key) } });
 		}
 		if (route === "/api/notify/test" && req.method === "POST") {
 			const body = await readBody(req);
@@ -1044,7 +1031,8 @@ const server = http.createServer(async (req, res) => {
 		}
 		if ((m = route.match(/^\/api\/agent\/(pi|claude-code|codex)\/remove-models$/)) && req.method === "POST") {
 			const body = await readBody(req);
-			return json(res, 200, { ok: true, ...await removeCheckedModels(m[1], body.id, body.models) });
+			const changed = await undoStore.change(providerFiles[m[1]], () => removeCheckedModels(m[1], body.id, body.models));
+			return json(res, 200, { ok: true, ...changed.result, undoToken: changed.undoToken });
 		}
 		if ((m = route.match(/^\/api\/agent\/([\w-]+)\/config$/)) && req.method === "PUT") {
 			const agent = m[1];
@@ -1057,8 +1045,8 @@ const server = http.createServer(async (req, res) => {
 		}
 		if ((m = route.match(/^\/api\/agent\/pi\/providers?$/)) && (req.method === "POST" || req.method === "PUT")) {
 			const body = await readBody(req);
-			await savePiProvider(body.action || "update", body);
-			return json(res, 200, { ok: true });
+			const changed = body.action === "delete" ? await undoStore.change(P.piModels, () => savePiProvider("delete", body)) : (await savePiProvider(body.action || "update", body), {});
+			return json(res, 200, { ok: true, undoToken: changed.undoToken });
 		}
 		if ((m = route.match(/^\/api\/agent\/codex\/auth$/)) && req.method === "PUT") {
 			const body = await readBody(req);
@@ -1069,7 +1057,10 @@ const server = http.createServer(async (req, res) => {
 			const body = await readBody(req);
 			let result;
 			if (body.action === "gen-profile") result = { bundle: await generateCodexProfileBundle(String(body.id || "")) };
-			else result = { profileRefs: await saveCodexProvider(body.action || "update", body) };
+			else if (body.action === "delete") {
+				const changed = await undoStore.change(P.codexConfig, () => saveCodexProvider("delete", body));
+				result = { profileRefs: changed.result, undoToken: changed.undoToken };
+			} else result = { profileRefs: await saveCodexProvider(body.action || "update", body) };
 			return json(res, 200, { ok: true, ...result });
 		}
 		if ((m = route.match(/^\/api\/agent\/codex\/mcp$/)) && req.method === "POST") {
@@ -1091,14 +1082,15 @@ const server = http.createServer(async (req, res) => {
 		}
 		if ((m = route.match(/^\/api\/agent\/claude-code\/providers?$/)) && (req.method === "POST" || req.method === "PUT")) {
 			const body = await readBody(req);
-			const applied = await saveClaudeProvider(body.action || "update", body);
-			return json(res, 200, { ok: true, ...(applied ? { applied } : {}) });
+			const changed = body.action === "delete" ? await undoStore.change(P.claudeProviders, () => saveClaudeProvider("delete", body)) : null;
+			const applied = changed ? null : await saveClaudeProvider(body.action || "update", body);
+			return json(res, 200, { ok: true, ...(applied ? { applied } : {}), undoToken: changed?.undoToken });
 		}
 
 		// ---- skills ----
 		if ((m = route.match(/^\/api\/skills\/([\w-]+)$/)) && req.method === "POST") {
 			const body = await readBody(req);
-			const r = await manageSkill(m[1], body.action, body.name);
+			const r = await manageSkill(m[1], body.action, body.name, body.source);
 			return json(res, 200, { ok: true, result: r });
 		}
 
@@ -1112,6 +1104,10 @@ const server = http.createServer(async (req, res) => {
 			return json(res, 400, { error: "未知操作" });
 		}
 
+		if (route === "/api/undo" && req.method === "POST") {
+			return json(res, 200, await undoStore.restore((await readBody(req)).token));
+		}
+
 		// ---- 原始配置文件 ----
 			if (route === "/api/files" && req.method === "GET") {
 			const files = [
@@ -1119,6 +1115,7 @@ const server = http.createServer(async (req, res) => {
 				{ id: "pi-settings", label: "Pi 设置", path: P.piSettings, lang: "json" },
 				{ id: "pi-models", label: "Pi 模型/Provider", path: P.piModels, lang: "json" },
 				{ id: "pi-auth", label: "Pi 登录凭据", path: P.piAuth, lang: "json" },
+				{ id: "claude-providers", label: "Claude Code Provider 配方", path: P.claudeProviders, lang: "json" },
 				{ id: "claude-settings", label: "Claude Code 设置", path: P.claudeSettings, lang: "json" },
 				{ id: "codex-config", label: "Codex 配置 (TOML)", path: P.codexConfig, lang: "toml" },
 				{ id: "codex-auth", label: "Codex 认证 (auth.json)", path: P.codexAuth, lang: "json" },
@@ -1127,20 +1124,8 @@ const server = http.createServer(async (req, res) => {
 			].filter((f) => fs.existsSync(f.path));
 			return json(res, 200, { files });
 		}
-		if (route === "/api/files/read" && req.method === "POST") {
-			const body = await readBody(req);
-			const known = [P.agentNotifyConf, P.piSettings, P.piModels, P.claudeSettings, P.codexConfig, P.codexAuth, P.codexProfileGlm, P.codexProfileKrill];
-			if (!known.includes(body.path)) return json(res, 403, { error: "只允许读取白名单内的配置文件" });
-			const content = await fsp.readFile(body.path, "utf8");
-			return json(res, 200, { content });
-		}
-		if (route === "/api/files/write" && req.method === "POST") {
-			const body = await readBody(req);
-			const known = [P.agentNotifyConf, P.piSettings, P.piModels, P.claudeSettings, P.codexConfig, P.codexAuth, P.codexProfileGlm, P.codexProfileKrill];
-			if (!known.includes(body.path)) return json(res, 403, { error: "只允许写白名单内的配置文件" });
-			if (body.path.endsWith(".json")) JSON.parse(body.content); // JSON 先校验
-			await writeFileSafe(body.path, body.content);
-			return json(res, 200, { ok: true });
+		if ((m = route.match(/^\/api\/files\/(read|preview|restore-preview|write)$/)) && req.method === "POST") {
+			return json(res, 200, await configEditor(m[1], await readBody(req)));
 		}
 
 		return json(res, 404, { error: "not found: " + route });

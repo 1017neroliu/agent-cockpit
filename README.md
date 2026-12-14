@@ -46,19 +46,23 @@ API Key 一律不回显明文,只显示掩码;留空 = 不修改。
 检测未通过的模型可以手动勾选，确认后移除；不会自动删除。Pi / Codex 保留 Provider、密钥和其他模型，当前默认模型必须先切换后再删除；Codex 已生成的 `/model` 配置需按提示重新生成。Claude Code 的删除目标为单模型 Provider 配方，已应用到 `settings.json` 的配置保留。认证失败、限流或超时均可能是暂时问题，可先重试再决定是否删除。
 
 ### 🧩 Skills
-Claude Code / Pi / 共享 `~/.agents/skills` 三组:列表(读 SKILL.md 元数据)、按名称过滤、从模板创建、停用/启用(目录改名 `.disabled`)、删除。
+Claude Code / Pi / Codex 与共享 `~/.agents/skills`：解析 SKILL.md（支持 YAML 多行描述），按名称/描述搜索，按来源和状态筛选，显示「启用 X · 禁用 Y」及结果计数。支持模板创建和启停；删除收在「更多」菜单中，确认后移入恢复区，操作提示提供撤销。共享软链只移动链接，不删除目标。
 
 ### 🧱 插件与扩展
 Pi 扩展列表(可删除,删除前自动备份)、Pi npm/git 包展示;Claude Code 插件展示(启停请用 `/plugin`);Codex 无插件系统。
 
 ### 📝 配置文件
-所有 managed 配置文件的原始编辑(通知 conf、Pi settings/models、Claude settings、Codex TOML),保存前自动备份 `*.bak-cockpit`,JSON 先校验再落盘。
+白名单配置文件默认在服务端掩码敏感字段；点击显示需确认，auth 文件默认只读，确认显示并解锁后才允许修改。掩码占位符不变即可保留原凭据。保存必须先比较掩码 diff 并确认，JSON/TOML 校验通过后才写入；若文件已被其他操作修改则拒绝覆盖。
+
+「比较并恢复备份」入口可预览 `*.bak-cockpit` 与当前文件的差异，确认后恢复，恢复前的当前内容仍会备份。凭据显示与认证写入授权有效期为十分钟。
 
 ## 安全说明
 
 - 服务只绑定 `127.0.0.1`,不监听外网
 - 所有配置写入先滚动备份为 `*.bak-cockpit`,再原子替换(tmp + rename)
-- API Key 不会在页面/接口中回显明文
+- 默认不展示 API Key；配置文件的明文显示需要用户明确确认，认证文件写入需另外解锁
+- 配置写入、备份、验证临时文件与删除恢复区按私有权限保存
+- 删除后的配置发生其他变更时，撤销会拒绝覆盖，防止丢失后续修改
 - 原始文件编辑有白名单,只能读写列出的配置文件
 
 ## 项目结构
@@ -73,7 +77,11 @@ agent-cockpit/
 └── web/model-check.js    # 检测进度、选择删除与重试交互
 ```
 
-运行模型检测相关测试：`node --test server/model-check.test.js`。测试使用模拟上游和临时 HOME，不会调用真实模型或修改用户配置。
+运行测试：`node --test server/*.test.js`。测试使用模拟上游和临时 HOME，不会调用真实模型或修改用户配置。
+
+可选浏览器回归：安装独立的 `playwright-core` 后，设置 `COCKPIT_PLAYWRIGHT_MODULE=/path/to/playwright-core` 并执行 `node server/ui-smoke.cjs`；默认使用 `/usr/bin/google-chrome`，可通过 `COCKPIT_CHROME` 指定浏览器路径。浏览器测试同样使用临时 HOME。
+
+导航通过 hash 记录视图及 Agent 子页签。通知表单提供吸顶保存栏与未保存提示；离开模式发送最后十行输出时会提醒潜在敏感内容。总览展示配置异常与待处理包；最近通知明确限定为本浏览器发起的通知测试记录。
 
 ## 常见问题
 
