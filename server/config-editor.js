@@ -74,13 +74,99 @@ function mergeMasked(edited, original, file, authFile) {
   }).join("\n");
 }
 
+// 行号基于编辑器中的掩码视图。比较时保留内部占位符，返回时统一替换，避免泄露值。
+function previewLines(content, file, auth) {
+  const masked = project(content, file, auth).content;
+  const risky =
+    /api[ _-]?key|token|password|passwd|secret|bearer|cookie|authorization|凭据|密钥|口令|密码|sk-|https?:\/\/|[\w+/=-]{28,}/i;
+  const safe =
+    /^(model|model_provider|defaultModel|defaultProvider|theme|presence|auto_mode|terminal|local_sound|desktop_popup|bark|wled|quiet_hours|agents|min_task_seconds|api|authStyle|id|enabled|disabled|wire_api|contextWindow|maxTokens)$/;
+  if (file.endsWith('.json')) {
+    // 仅展开普通配置值。未知字段即使不匹配常用密钥名也不在预览中回显。
+    const hide = (obj, parts = []) => {
+      if (Array.isArray(obj)) return obj.map((v, i) => hide(v, [...parts, i]));
+      if (obj && typeof obj === 'object')
+        return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, hide(v, [...parts, k])]));
+      if (!auth && safe.test(parts.at(-1)) && !risky.test(String(obj))) return obj;
+      return placeholder(JSON.stringify(parts), JSON.stringify(obj));
+    };
+    return JSON.stringify(hide(JSON.parse(masked)), null, 2) + '\n';
+  }
+  let multiline = '',
+    privateSection = false;
+  const original = content.split('\n');
+  return masked
+    .split('\n')
+    .map((line, i) => {
+      const hidden = placeholder('line', line);
+      if (multiline) {
+        if (line.includes(multiline)) multiline = '';
+        return hidden;
+      }
+      if (/^\s*[#;]/.test(line))
+        return sensitive.test(line) || risky.test(line) || /(?:^|\W)(?:key|pwd|auth)\s*[:=]/i.test(line)
+          ? '# ' + hidden
+          : line;
+      const quote = original[i].match(/"""|'''/)?.[0];
+      if (quote && original[i].split(quote).length === 2) multiline = quote;
+      if (/^\s*\[/.test(line)) privateSection = /(?:\.env|headers|secret|token|credentials?)\b/i.test(line);
+      if (!line.trim() || (/^\s*\[[\w.\-]+\]\s*$/.test(line) && !risky.test(line))) return line;
+      const match = line.match(/^(\s*(?:export\s+)?([\w.-]+)\s*=\s*)(.*)$/);
+      if (!match) return hidden;
+      if (
+        !privateSection &&
+        safe.test(match[2]) &&
+        !risky.test(match[3]) &&
+        !sensitive.test(match[3]) &&
+        !quote
+      )
+        return line;
+      return match[1] + hidden;
+    })
+    .join('\n');
+}
+
 function diffLines(before, after) {
-  const a = before.split("\n"), b = after.split("\n");
-  let start = 0, end = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  if (start === a.length && start === b.length) return "无内容变化";
-  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  return [`@@ 第 ${start + 1} 行 @@`, ...a.slice(start, a.length - end).map((l) => "- " + l), ...b.slice(start, b.length - end).map((l) => "+ " + l)].join("\n");
+  if (before === after) return '';
+  const split = (text) => text.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const a = split(before),
+    b = split(after);
+  let start = 0,
+    m = a.length,
+    n = b.length;
+  while (start < m && start < n && a[start] === b[start]) start++;
+  while (m > start && n > start && a[m - 1] === b[n - 1]) {
+    m--;
+    n--;
+  }
+  // 在首尾公共区间内用最长公共子序列对齐多处修改，大跨度变化限制内存。
+  const width = n - start + 1,
+    size = (m - start + 1) * width;
+  const lcs = size <= 2000000 ? new Uint32Array(size) : null;
+  const index = (i, j) => (i - start) * width + j - start;
+  if (lcs)
+    for (let i = m - 1; i >= start; i--)
+      for (let j = n - 1; j >= start; j--) {
+        const k = index(i, j);
+        lcs[k] = a[i] === b[j] ? 1 + lcs[k + width + 1] : Math.max(lcs[k + width], lcs[k + 1]);
+      }
+  const out = [];
+  let i = start,
+    j = start;
+  while (i < m || j < n) {
+    if (i < m && j < n && a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    const del = i < m && (j === n || !lcs || lcs[index(i + 1, j)] >= lcs[index(i, j + 1)]);
+    const line = del ? a[i++] : b[j++];
+    const text = line.replace(/\r?\n$/, '').replace(/⟪凭据:[a-f0-9]+⟫/g, '••••••••');
+    out.push(
+      `${del ? '- 旧' : '+ 新'} ${del ? i : j} │ ${text}${line.endsWith('\n') ? '' : '　（无末尾换行）'}`,
+    );
+  }
+  return out.join('\n');
 }
 
 function createConfigEditor({ files, authFiles, writeFileSafe, validateToml }) {
@@ -125,8 +211,9 @@ function createConfigEditor({ files, authFiles, writeFileSafe, validateToml }) {
         try { await validateToml(next); }
         catch { throw new Error("TOML 校验未通过，请检查格式；包含原文的错误详情已隐藏"); }
       }
-      // 与模型和导入共用字段级差异，不输出任意配置文本。
-      const diff = require('./history').difference(body.path,content,next);
+      const fields = auth && content !== next ? '认证文件变更（值已掩码）' : require('./history').difference(body.path,content,next);
+      const lines = diffLines(previewLines(content,body.path,auth),previewLines(next,body.path,auth));
+      const diff = lines ? `字段变更\n${fields}\n\n逐行变更（旧行号／新行号）\n${lines}` : fields;
       const previewToken = remember(previews, { path: body.path, revision, next, auth, accessToken: body.accessToken });
       return { diff:diff.replace(/⟪凭据:[a-f0-9]+⟫/g,"⟪凭据⟫"), previewToken, restore: action === "restore-preview" };
     }

@@ -88,3 +88,23 @@ test("删除撤销保留软链、拒绝覆盖新条目和删除后的配置修�
   await fs.writeFile(file, '{"models":["c"]}');
   await assert.rejects(undo.restore(changed.undoToken), /发生变化/);
 });
+
+test('逐行预览标注新旧行号，保留普通注释，隐藏敏感注释和字段', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cockpit-lines-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'config.toml');
+  const before = 'model = "first"\n# 保持不动\napi_key = "old-private"\n';
+  await fs.writeFile(file, before);
+  const edit = createConfigEditor({ files: () => [file], authFiles: [], validateToml: async () => {} });
+  const state = await edit('read', { path: file });
+  const content =
+    state.content.replace('first', 'second').replace('⟪凭据⟫', 'new-private') +
+    '# 验收注释\n# token = other-private\n';
+  const { diff } = await edit('preview', { path: file, content, revision: state.revision });
+  assert.match(diff, /- 旧 1 │ model = "first"/);
+  assert.match(diff, /\+ 新 1 │ model = "second"/);
+  assert.match(diff, /\+ 新 4 │ # 验收注释/);
+  assert.match(diff, /\+ 新 3 │ api_key = •/);
+  assert.doesNotMatch(diff, /private|保持不动|⟪凭据:/);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+});
