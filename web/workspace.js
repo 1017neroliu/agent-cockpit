@@ -99,23 +99,31 @@ async function showHistory() {
     `<p class="mono">${esc(file)}</p><p class="muted">每个文件保留最近 30 份变更前快照，审计保留 180 天。时间为本机时间。</p>
     ${
       versions.length
-        ? `<div class="form-row choices"><label class="field">起始版本<select id="from-ver"><option value="">当前文件</option>${options}</select></label><label class="field">目标版本<select id="to-ver">${options}</select></label></div>
-    <div class="row"><button class="btn" id="compare-ver">比较版本</button><button class="btn primary" id="restore-ver" ${fileSession.readOnly ? 'disabled' : ''}>回滚到目标版本…</button></div><pre id="version-diff" class="report"></pre>`
+        ? `<div class="form-row choices"><label class="field">起始版本<select id="from-ver"><option value="">当前版本</option>${options}</select></label><label class="field">目标版本<select id="to-ver"><option value="">当前版本（请选择历史快照）</option>${options}</select></label></div>
+    <div class="row"><button class="btn" id="compare-ver" disabled>比较版本</button><button class="btn primary" id="restore-ver" disabled>回滚到目标版本…</button></div><pre id="version-diff" class="report"></pre>`
         : '<div class="empty record">暂无可回滚版本。下次修改并保存已有文件时，将保留修改前的快照。</div>'
     }
-    <details class="record"><summary>Skills、插件与扩展操作（${operations.length}）</summary>${
+    <details class="record" ${operations.length ? '' : 'open'}><summary>Skills、插件与扩展操作（${operations.length}）</summary>${
       operations
         .slice(0, 200)
         .map(
           (o) =>
             `<p>${esc(formatTime(o.time))} · ${esc(o.user)} · ${esc(S.agents[o.agent]?.label || o.agent)} · ${esc(o.name)} · ${esc(verbs[o.action] || o.action)} · ${o.ok ? '成功' : '失败'}</p>`,
         )
-        .join('') || '<p>暂无 Skills、插件或扩展操作。</p>'
+        .join('') ||
+      '<p>暂无操作记录。通过面板启停或同步 Skills、安装或卸载插件、删除扩展后，这里会显示操作时间与结果。</p>'
     }</details>
     <h3>变更审计</h3>${rows.map((r) => `<details class="record"><summary>${esc(formatTime(r.time))}　${esc(r.agent)} · ${esc(r.source)} · ${esc(r.user)}</summary>${r.changes.map((c) => `<p class="mono">${esc(c.action)}　${esc(c.field)} ${c.before || c.after ? `${esc(c.before || '未配置')} → ${esc(c.after || '未配置')}` : ''}</p>`).join('') || '文件格式变更'}</details>`).join('') || '此文件暂无变更记录。通过面板保存后，可在这里查看时间、来源和变更字段。'}`,
   );
   d.classList.add('history-dialog');
   if (!versions.length) return;
+  const from = $('from-ver'),
+    to = $('to-ver');
+  from.onchange = to.onchange = () => {
+    $('compare-ver').disabled = from.value === to.value;
+    $('restore-ver').disabled = fileSession.readOnly || !to.value;
+    $('version-diff').classList.remove('show');
+  };
   $('compare-ver').onclick = async () => {
     try {
       const r = await request({ action: 'compare', from: $('from-ver').value, to: $('to-ver').value });
@@ -126,7 +134,7 @@ async function showHistory() {
     }
   };
   $('restore-ver').onclick = async () => {
-    if (!confirmDiscard('file')) return;
+    if (!to.value || !confirmDiscard('file')) return;
     try {
       const r = await request({
         action: 'restore',
