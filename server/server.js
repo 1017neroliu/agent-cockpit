@@ -2,7 +2,7 @@
  * agent-cockpit —— 多 Agent 统一管理面板(服务端,零依赖)
  *
  * 管理范围:
- *   · agent-notify 通知配置(委托 core/notify.sh,保证行为一致)
+ *   · agent-notify 通知配置（预览后原子写入，发送由 core/notify.sh 执行）
  *   · 各 agent 的模型 / API key / Base URL(Pi settings+models.json, Claude settings.json,
  *     Codex config.toml+auth.json)
  *   · Skills 管理(Pi / Claude Code / 共享 ~/.agents)
@@ -33,11 +33,15 @@ const { createUndoStore } = require("./undo");
 
 const VERSION = "1.0.0";
 const HOME = os.homedir();
+process.env.PATH = path.dirname(process.execPath) + path.delimiter + (process.env.PATH || "");
 const PORT = Number(process.env.COCKPIT_PORT || 8621);
 const WEB_DIR = path.join(__dirname, "..", "web");
 
 // ---------------------------------------------------------------- 路径与常量
 const P = {
+	pricing:path.join(HOME,'.agent-cockpit','pricing.json'),
+	piMcp:path.join(HOME,'.pi/agent/mcp.json'),
+	claudeMcp:path.join(HOME,'.claude.json'),
 	agentNotifyConf: path.join(HOME, ".agent-notify", "notify.conf"),
 	agentNotifyCore: path.join(HOME, ".agent-notify", "core", "notify.sh"),
 	piSettings: path.join(HOME, ".pi", "agent", "settings.json"),
@@ -67,8 +71,7 @@ const AGENTS = {
 
 // ---------------------------------------------------------------- 基础工具
 function maskKey(v) {
-	if (typeof v !== "string" || v.length <= 8) return v ? "••••" : "";
-	return v.slice(0, 6) + "••••" + v.slice(-4);
+	return v ? "••••••••" : "";
 }
 
 async function readJson(file) {
@@ -79,39 +82,27 @@ async function readJson(file) {
 	}
 }
 
-/** 带备份的原子写:*.bak-cockpit 滚动备份,tmp+rename 原子替换 */
-async function writeFileSafe(file, content) {
-	await fsp.mkdir(path.dirname(file), { recursive: true });
-	try {
-		await fsp.copyFile(file, file + ".bak-cockpit");
-		await fsp.chmod(file + ".bak-cockpit", 0o600);
-	} catch {
-		/* 首次创建无备份 */
-	}
-	const tmp = file + ".tmp-cockpit";
-	await fsp.writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
-	await fsp.chmod(tmp, 0o600);
-	await fsp.rename(tmp, file);
-}
+const history = require('./history').createHistory(HOME);
+const writeFileSafe = history.write;
 
 async function writeJsonSafe(file, obj) {
 	await writeFileSafe(file, JSON.stringify(obj, null, 2) + "\n");
 }
 
 /** 执行命令并取回输出 */
-function run(cmd, args, timeoutMs = 15000) {
+function run(cmd, args, timeoutMs = 15000, env=process.env) {
 	return new Promise((resolve) => {
-		execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 1024 * 512, cwd: HOME }, (err, stdout, stderr) => {
+		execFile(cmd, args, { env, timeout: timeoutMs, maxBuffer: 1024 * 512, cwd: HOME }, (err, stdout, stderr) => {
 			resolve({ ok: !err, stdout: (stdout || "").trim(), stderr: (stderr || "").trim(), error: err ? err.message : "" });
 		});
 	});
 }
 
 /** codex 可执行文件绝对路径:systemd user 服务的 PATH 不含 nvm/pi-node,需自行探测 */
-function resolveCodexBin() {
+function resolveCodexBin(name="codex") {
 	for (const dir of (process.env.PATH || "").split(":")) {
 		if (!dir) continue;
-		const p = path.join(dir, "codex");
+		const p = path.join(dir, name);
 		try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {}
 	}
 	const bases = [path.join(HOME, ".local/share/pi-node"), path.join(HOME, ".nvm/versions/node")];
@@ -119,19 +110,19 @@ function resolveCodexBin() {
 		try {
 			const versions = fs.readdirSync(base).filter((d) => d.startsWith("node-") || d.startsWith("v")).sort().reverse();
 			for (const v of versions) {
-				const p = path.join(base, v, "bin", "codex");
+				const p = path.join(base, v, "bin", name);
 				try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {}
 			}
 		} catch {}
 	}
-	return "codex"; // 兑底:交给 PATH
+	return name; // 兑底:交给 PATH
 }
 const CODEX_BIN = resolveCodexBin();
 
 // ---------------------------------------------------------------- agent-notify(委托核心)
 function notifyConfRead() {
 	const def = {
-		terminal: "no", local_sound: "yes", desktop_popup: "yes",
+		quiet_hours: "", auto_mode: "no", terminal: "no", local_sound: "yes", desktop_popup: "yes",
 		bark: "no", bark_key: "", wled: "no", wled_ip: "",
 		presence: "present", min_task_seconds: "180", agents: "", sound_done: "", sound_stuck: "",
 	};
@@ -151,30 +142,6 @@ function notifyConfRead() {
 		if (k in conf) conf[k] = t.slice(eq + 1).split("#")[0].trim();
 	}
 	return { exists: true, conf };
-}
-
-async function notifySet(key, value) {
-	if (fs.existsSync(P.agentNotifyCore)) {
-		const r = await run("bash", [P.agentNotifyCore, "set", key, value]);
-		if (r.ok) return true;
-	}
-	// 核心不在时兜底:直接改 INI
-	return iniSet(P.agentNotifyConf, key, value);
-}
-
-/** 极简 INI 写入(与核心 set_opt 行为一致) */
-async function iniSet(file, key, value) {
-	let text = "";
-	try {
-		text = await fsp.readFile(file, "utf8");
-	} catch {
-		text = "";
-	}
-	const re = new RegExp(`^#?${key}=.*$`, "m");
-	if (re.test(text)) text = text.replace(re, `${key}=${value}`);
-	else text = text.replace(/\s+$/, "") + (text ? "\n" : "") + `${key}=${value}\n`;
-	await writeFileSafe(file, text);
-	return true;
 }
 
 // ---------------------------------------------------------------- TOML(codex)辅助:顶层键的读改
@@ -275,13 +242,13 @@ function insertProviderBlock(text, block) {
 
 /** 写盘前用 python3+toml 校验生成的 TOML(环境无 toml 包时跳过) */
 async function validateTomlText(text) {
-	const tmp = P.codexConfig + ".tmp-validate";
+	const tmp = path.join(os.tmpdir(),crypto.randomUUID()+".toml");
 	await fsp.writeFile(tmp, text, { encoding: "utf8", mode: 0o600 });
 	await fsp.chmod(tmp, 0o600);
 	const r = await run("python3", ["-c", "import sys, toml; toml.load(sys.argv[1])", tmp]);
 	await fsp.rm(tmp, { force: true });
 	if ((r.stderr || "").includes("No module named")) return; // 环境没装 toml 包,不阻塞
-	if (!r.ok) throw new Error("生成的 TOML 校验失败: " + ((r.stderr || r.error) || "").trim().slice(0, 300));
+	if (!r.ok) throw new Error("TOML 格式无效");
 }
 
 // ---------------------------------------------------------------- Skills / 扩展发现
@@ -364,7 +331,9 @@ async function listPiPackages() {
 	// 包清单以 settings.json 的 packages 为准(npm:xxx / git:xxx),再从安装目录读版本/描述
 	const settings = await readJson(P.piSettings) || {};
 	const out = [];
-	for (const spec of settings.packages || []) {
+	for (const entry of settings.packages || []) {
+		const spec=entry?.source||entry;
+		if(typeof spec!=="string")continue;
 		const m = String(spec).match(/^(npm|git):(.+)$/);
 		const kind = m ? m[1] : "unknown";
 		const name = m ? m[2] : String(spec);
@@ -389,7 +358,7 @@ async function listPiPackages() {
 			} catch {}
 		}
 		const pkg = installDir ? await readJson(path.join(installDir, "package.json")) : null;
-		out.push({ spec, name: pkg?.name || name, kind, version: pkg?.version || "", desc: (pkg?.description || "").slice(0, 120), installed: Boolean(pkg) });
+		out.push({ spec, enabled:typeof entry==="string"||entry.extensions?.length!==0, name: pkg?.name || name, kind, version: pkg?.version || "", desc: (pkg?.description || "").slice(0, 120), installed: Boolean(pkg) });
 	}
 	return out;
 }
@@ -431,9 +400,7 @@ async function listCodexPlugins() {
 
 /** codex MCP servers(取 codex mcp list 原始行,格式随版本变化不强解析) */
 async function listCodexMcp() {
-	const r = await run(CODEX_BIN, ["mcp", "list"], 30000);
-	if (!r.ok) return [];
-	return r.stdout.split("\n").map((l) => l.trim()).filter((l) => l && !/No MCP servers/i.test(l));
+	return (await mcp.servers()).filter(r=>r.agent==='codex').map(r=>r.name);
 }
 
 // ---------------------------------------------------------------- 状态聚合
@@ -527,6 +494,7 @@ async function buildState() {
 			name: t.name || "",
 			baseUrl: t.base_url || "",
 			envKey: t.env_key || "",
+			keySource:t.env_key?"环境变量":t.experimental_bearer_token?"配置内密钥":"auth.json",
 			wireApi: t.wire_api || "",
 			models: Array.isArray(t.models) ? t.models : [],
 		})),
@@ -553,6 +521,7 @@ async function buildState() {
 
 	// 共享 skills(pi 侧已合并展示,这里保留供单独查看)
 	state.shared.skills = sharedSkills;
+	require('./skill-hash').compareSkills(state.agents,{pi:P.piSkillsDir,'claude-code':P.claudeSkillsDir,codex:P.codexSkillsDir,shared:P.sharedSkillsDir});
 
 	return state;
 }
@@ -622,13 +591,17 @@ async function removeCheckedModels(agent, id, selected) {
 
 // ---------------------------------------------------------------- 写操作
 async function saveNotifyConf(conf) {
+	if(conf.quiet_hours&&!/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(conf.quiet_hours))throw Error('静默时段格式应为 22:00-08:00');
 	if (conf.presence !== undefined && !["present", "away"].includes(conf.presence)) throw new Error("无效工作模式");
-	// 逐键委托给 agent-notify 核心(与 CLI 行为完全一致)
-	const keys = ["presence", "terminal", "local_sound", "desktop_popup", "bark", "bark_key", "wled", "wled_ip", "min_task_seconds", "agents", "sound_done", "sound_stuck"];
-	for (const k of keys) {
-		if (conf[k] !== undefined) await notifySet(k, String(conf[k]));
+	let text = await fsp.readFile(P.agentNotifyConf,'utf8').catch(error=>{if(error.code==='ENOENT') return ''; throw error;});
+	for(const k of Object.keys(notifyConfRead().conf)) {
+		if(conf[k]===undefined) continue;
+		if(/[\r\n\0]/.test(String(conf[k]))) throw Error('通知设置不能包含换行');
+		const pattern=new RegExp(`^#?${k}=.*$`,'gm');
+		const line=`${k}=${conf[k]}`;
+		text=pattern.test(text)?text.replace(pattern,()=>line):text.trimEnd()+(text?'\n':'')+line+'\n';
 	}
-	return true;
+	await writeFileSafe(P.agentNotifyConf,text);
 }
 
 async function savePiSettings(values) {
@@ -660,6 +633,7 @@ async function savePiProvider(action, data) {
 		delete models.providers[data.id];
 	} else if (action === "create" || action === "update") {
 		const id = data.id;
+		if(action==="create" && Object.hasOwn(models.providers,id))throw Error("Provider 已存在，请使用编辑操作");
 		if (!id) throw new Error("provider id 不能为空");
 		const cur = models.providers[id] || {};
 		const next = { ...cur };
@@ -713,8 +687,7 @@ async function readClaudeProviders() {
 				};
 			}
 		} catch {}
-		await writeJsonSafe(P.claudeProviders, list);
-		await fsp.chmod(P.claudeProviders, 0o600).catch(() => {});
+
 	}
 	if (!list.providers) list.providers = {};
 	return list;
@@ -730,6 +703,7 @@ async function saveClaudeProvider(action, data) {
 	} else if (action === "create" || action === "update") {
 		const id = String(data.id || "").trim();
 		if (!/^[\w-]+$/.test(id)) throw new Error("无效的 provider id: " + JSON.stringify(id || ""));
+		if(action==="create" && Object.hasOwn(store.providers,id))throw Error("Provider 已存在，请使用编辑操作");
 		const cur = store.providers[id] || {};
 		const next = { ...cur };
 		if (data.baseUrl !== undefined) next.baseUrl = String(data.baseUrl).trim();
@@ -916,6 +890,7 @@ async function manageSkill(agent, action, name, source) {
 			if (!target) throw new Error("未找到: " + name);
 			if (target.endsWith(".disabled")) throw new Error("已是停用状态");
 			const dest = target + ".disabled";
+			if(await fsp.lstat(dest).catch(()=>null))throw Error("目标已存在");
 			await fsp.rename(target, dest);
 			return { disabled: dest };
 		}
@@ -923,14 +898,17 @@ async function manageSkill(agent, action, name, source) {
 			const target = findEntry();
 			if (!target) throw new Error("未找到: " + name);
 			if (!target.endsWith(".disabled")) throw new Error("已是启用状态");
-			await fsp.rename(target, target.slice(0, -".disabled".length));
+			const dest=target.slice(0, -".disabled".length);
+			if(await fsp.lstat(dest).catch(()=>null))throw Error("目标已存在");
+			await fsp.rename(target, dest);
 			return { enabled: name };
 		}
 		case "create": {
 			const skillDir = path.join(dirs[0], name);
 			if (fs.existsSync(skillDir)) throw new Error("已存在: " + name);
 			const tpl = `---\nname: ${name}\ndescription: 在这里写这个 skill 的用途(何时使用它)\n---\n\n# ${name}\n\n在这里写具体步骤/指南。\n`;
-			await fsp.mkdir(skillDir, { recursive: true });
+			await fsp.mkdir(dirs[0], { recursive: true });
+			await fsp.mkdir(skillDir);
 			await fsp.writeFile(path.join(skillDir, "SKILL.md"), tpl, "utf8");
 			return { created: skillDir };
 		}
@@ -948,7 +926,71 @@ async function deletePiExtension(name) {
 	throw new Error("未找到扩展: " + name);
 }
 
-const configPaths = () => [P.agentNotifyConf, P.piSettings, P.piModels, P.piAuth, P.claudeSettings, P.claudeProviders, P.codexConfig, P.codexAuth, P.codexProfileGlm, P.codexProfileKrill];
+const configPaths = () => [P.piMcp,P.agentNotifyConf, P.piSettings, P.piModels, P.piAuth, P.claudeSettings, P.claudeProviders, P.codexConfig, P.codexAuth, P.codexProfileGlm, P.codexProfileKrill];
+async function configAction(route, body) {
+	if(route==='/api/manage/pricing') {
+		await writeJsonSafe(P.pricing,local.validatePricing(body));
+		return {ok:true};
+	}
+	if(route==='/api/manage/mcp')return mcp.update(body.agent,body);
+	if(route==='/api/manage/plugin'){
+		if(!['enable','disable'].includes(body.action))throw Error('仅支持启停');
+		return manager.pluginPlan(body);
+	}
+	if(route==='/api/manage/rotate'){
+		if(typeof body.key!=="string"||!body.key||/[\r\n]/.test(body.key))throw Error('新密钥无效');
+		const ref=(await migration.keys()).find(r=>r.id===body.id&&r.field===body.field&&r.fingerprint===body.fingerprint);
+		if(!ref||['piAuth','codexAuth'].includes(ref.id)&&ref.field!=='OPENAI_API_KEY')throw Error('引用已变化或需要通过 CLI 重新登录');
+		if(ref.id==='agentNotifyConf')await saveNotifyConf({bark_key:body.key});
+		else {
+			const obj=await readJson(ref.file),parts=ref.field.split('.'),last=parts.pop();let node=obj;
+			for(const part of parts){if(!Object.hasOwn(node,part))throw Error('请使用对应的模型设置');node=node[part];}
+			if(!Object.hasOwn(node,last)||require('./history').hash(node[last]).slice(0,8)!==ref.fingerprint)throw Error('密钥引用已变化');
+			node[last]=body.key;await writeJsonSafe(ref.file,obj);
+		}
+		return {ok:true};
+	}
+	if (route === '/api/notify/conf') { await saveNotifyConf(body.conf || body); return {ok:true}; }
+	if (route === '/api/notify/mode') {
+		const current=notifyConfRead().conf, mode=body.mode;
+		const presence=['present','away'].includes(mode)?mode:current.presence;
+		const auto=mode==='auto'||(['present','away'].includes(mode)&&current.auto_mode==='yes');
+		const conf={presence,auto_mode:auto?'yes':'no'};
+		const preset=auto?(presence==='away'?'phone':'local'):mode;
+		if(['phone','local','all','off'].includes(preset)) {
+			conf.local_sound=conf.desktop_popup=['local','all'].includes(preset)?'yes':'no';
+			conf.bark=['phone','all'].includes(preset)?'yes':'no';
+		} else if(!['present','away'].includes(mode)) throw Error('无效通知模式');
+		await saveNotifyConf(conf); return {ok:true,output:'通知模式已切换'};
+	}
+	const [,agent,action]=route.match(/^\/api\/agent\/(pi|claude-code|codex)\/(config|auth|providers?|remove-models)$/)||[];
+	if(!agent) throw Error('不支持此配置操作');
+	const result={ok:true};
+	if(action==='config') await ({pi:savePiSettings,'claude-code':saveClaudeSettings,codex:saveCodexConfig})[agent](body);
+	else if(action==='auth'&&agent==='codex') await saveCodexAuth(body.apiKey||'');
+	else {
+		if(action==='auth') throw Error('不支持此认证操作');
+		if(body.action==='delete'||action==='remove-models') history.plan().undo=providerFiles[agent];
+		if(action==='remove-models') Object.assign(result,await removeCheckedModels(agent,body.id,body.models));
+		else if(agent==='pi') await savePiProvider(body.action||'update',body);
+		else if(agent==='claude-code') result.applied=await saveClaudeProvider(body.action||'update',body);
+		else if(body.action==='gen-profile') result.bundle=await generateCodexProfileBundle(String(body.id||''));
+		else result.profileRefs=await saveCodexProvider(body.action||'update',body);
+	}
+	return result;
+}
+
+const mcp = require('./mcp-config').mcpConfig(P,writeFileSafe,validateTomlText);
+const health = require('./diagnostics').diagnostics({home:HOME,P,configPaths,run,bin:id=>resolveCodexBin(id==='claude-code'?'claude':id),buildState,modelCheckConfig,readJson,servers:mcp.servers});
+const migration=require('./transfer').transfer(P,history,validateTomlText,tomlSetTop,saveNotifyConf);
+const manager=require('./management').management({P,home:HOME,dirs:skillDirsFor,manageSkill,run,bin:resolveCodexBin,history,validate:validateTomlText});
+const local=require('./local-insights');
+let usageCache,usageTime=0;
+async function insights(){
+	if(!usageCache||Date.now()-usageTime>60000){usageTime=Date.now();usageCache=local.scan(HOME,31);}
+	const pricing=await readJson(P.pricing)||{rates:[],budget:0};
+	return {...local.estimate(await usageCache,pricing),processes:await local.processes()};
+}
 const configEditor = createConfigEditor({ files: configPaths, authFiles: [P.piAuth, P.codexAuth], writeFileSafe, validateToml: validateTomlText });
 const undoStore = createUndoStore(path.join(HOME, ".agent-cockpit", "trash"), writeFileSafe);
 const providerFiles = { pi: P.piModels, "claude-code": P.claudeProviders, codex: P.codexConfig };
@@ -956,6 +998,7 @@ const providerFiles = { pi: P.piModels, "claude-code": P.claudeProviders, codex:
 // ---------------------------------------------------------------- HTTP 服务
 function json(res, code, obj) {
 	const body = JSON.stringify(obj);
+	res.setHeader("Cache-Control","no-store");
 	res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
 	res.end(body);
 }
@@ -965,13 +1008,13 @@ function readBody(req) {
 		let data = "";
 		req.on("data", (c) => {
 			data += c;
-			if (data.length > 1024 * 1024) reject(new Error("body 过大"));
+			if (data.length > (req.url==="/api/transfer/import"?16:1) * 1024 * 1024) reject(new Error("body 过大"));
 		});
 		req.on("end", () => {
 			try {
 				resolve(data ? JSON.parse(data) : {});
 			} catch (e) {
-				reject(new Error("JSON 解析失败: " + e.message));
+				reject(new Error("JSON 格式无效"));
 			}
 		});
 	});
@@ -980,6 +1023,8 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
 	const url = new URL(req.url, "http://localhost");
 	const route = url.pathname;
+	if(!['127.0.0.1:'+PORT,'localhost:'+PORT,'[::1]:'+PORT].includes(req.headers.host))return json(res,403,{error:'仅接受本机访问'});
+	if(req.method!=='GET' && (req.headers.origin && !['http://127.0.0.1:'+PORT,'http://localhost:'+PORT,'http://[::1]:'+PORT].includes(req.headers.origin) || (req.headers.origin && !/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))))return json(res,403,{error:'仅接受本地 JSON 请求'});
 	try {
 		// 静态前端
 		if (req.method === "GET" && (route === "/" || route === "/index.html")) {
@@ -987,7 +1032,7 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			return res.end(html);
 		}
-		if (req.method === "GET" && ["/model-check.js", "/cockpit.js", "/cockpit.css"].includes(route)) {
+		if (req.method === "GET" && ["/manage.js", "/workspace.js", "/model-check.js", "/cockpit.js", "/cockpit.css"].includes(route)) {
 			res.writeHead(200, { "Content-Type": route.endsWith(".css") ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8" });
 			return res.end(await fsp.readFile(path.join(WEB_DIR, route.slice(1)), "utf8"));
 		}
@@ -995,33 +1040,73 @@ const server = http.createServer(async (req, res) => {
 			return json(res, 200, await buildState());
 		}
 
-		// ---- agent-notify ----
-		if (route === "/api/notify/conf" && req.method === "PUT") {
-			const body = await readBody(req);
-			await saveNotifyConf(body.conf || body);
-			return json(res, 200, { ok: true, conf: { ...notifyConfRead().conf, bark_key: maskKey(notifyConfRead().conf.bark_key) } });
+		if(route==='/api/insights'&&req.method==='GET')return json(res,200,await insights());
+		if(route==='/api/keys'&&req.method==='GET')return json(res,200,{refs:await migration.keys()});
+		if(route==='/api/mcp'&&req.method==='GET')return json(res,200,{servers:(await mcp.servers()).map(({agent,name,config})=>({agent,name,enabled:config.enabled!==false&&!config.disabled,type:config.command&&!config.url&&!config.httpUrl?'stdio':'远程或未知'}))});
+		if(route==='/api/transfer/files'&&req.method==='GET')return json(res,200,{files:await migration.available()});
+		if(route==='/api/transfer/export'&&req.method==='POST')return json(res,200,await migration.pack(await readBody(req)));
+		if(route==='/api/transfer/import'&&req.method==='POST')return json(res,200,await migration.restore(await readBody(req)));
+		if(route==='/api/operations'&&req.method==='POST'){
+			const request=await readBody(req);
+			if(request.confirm!==true)throw Error('请确认操作');
+			return json(res,200,await history.serial(()=>manager.batch(request)));
+		}
+		if(route==='/api/plugin/check'&&req.method==='POST'){
+			const {name,agent}=await readBody(req);
+			if(agent==='pi'&&/^npm:(?:@[\w.-]+\/)?[\w.-]+$/.test(name)){
+				const r=await run(resolveCodexBin('npm'),['view',name.slice(4),'version'],15000);
+				return json(res,200,{message:r.ok&&/^[\d.\w-]+$/.test(r.stdout)?'npm 最新版本：'+r.stdout:'未能查询到版本'});
+			}
+			return json(res,200,{message:'当前 CLI 不提供独立的版本查询，请查看已配置的插件市场。'});
+		}
+		if(route==='/api/health' && req.method==='GET') return json(res,200,await health.latest()||{rows:[]});
+		if(route==='/api/health' && req.method==='POST') return json(res,200,await health.check(await readBody(req)));
+		if(route==='/api/events' && req.method==='GET') {
+			const text=await fsp.readFile(path.join(HOME,'.agent-cockpit/notifications/events.jsonl'),'utf8').catch(()=> '');
+			return json(res,200,{events:text.split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(r=>Date.now()-r.time<2592000000).reverse()});
+		}
+		if(route==='/api/operations' && req.method==='GET'){
+			const text=await fsp.readFile(path.join(HOME,'.agent-cockpit/audit/operations.jsonl'),'utf8').catch(()=>'');
+			return json(res,200,{rows:text.trim().split('\n').filter(Boolean).map(l=>JSON.parse(l)).filter(r=>Date.now()-r.time<180*86400000).reverse()});
+		}
+		if(route==='/api/history' && req.method==='POST') {
+			const {file,from,to,action,revision,accessToken}=await readBody(req);
+			if(![...configPaths(),P.piMcp,P.claudeMcp].includes(file)) throw Error('未知配置文件');
+			if(action==='list') return json(res,200,{rows:await history.list(file)});
+			const target=await history.version(file,to);
+			if(action==='compare') return json(res,200,{diff:history.difference(file,await history.version(file,from),target)});
+			if(action==='restore'&&to&&[P.piAuth,P.codexAuth].includes(file))return json(res,200,await configEditor('preview',{path:file,accessToken,revision,content:target,masked:false}));
+			if(action!=='restore'||!to||file===P.claudeMcp)throw Error('认证文件须使用原有解锁与恢复流程');
+			return json(res,200,await history.preview('版本回滚',async()=>{
+				await history.write(file,target);
+				if(require('./history').hash(history.plan().files.get(file).before)!==revision)throw Error('配置已变化，请刷新后重试');
+				return {ok:true};
+			}));
+		}
+		if (req.method === 'POST' && route === '/api/changes/preview') {
+			const {target,data,view}=await readBody(req);
+			const source=({overview:'总览',notify:'通知',models:'模型与密钥',plugins:'插件与扩展'})[view]||'配置';
+			return json(res,200,await history.preview(source,()=>configAction(target,data)));
+		}
+		if (req.method === 'POST' && route === '/api/changes/commit') return json(res,200,await history.commit((await readBody(req)).token,undoStore));
+		// 保留旧版接口的调用语义。旧客户端同样进行服务端预计算、备份及审计。
+		if (['POST','PUT'].includes(req.method) && /^\/api\/(notify\/(conf|mode)|agent\/(pi|claude-code|codex)\/(config|auth|providers?|remove-models))$/.test(route)) {
+			const data=await readBody(req);
+			const plan=await history.preview('兼容接口',()=>configAction(route,data));
+			const result=plan.token?await history.commit(plan.token,undoStore):{ok:true};
+			if(route==='/api/notify/conf') result.conf={...notifyConfRead().conf,bark_key:maskKey(notifyConfRead().conf.bark_key)};
+			return json(res,200,result);
 		}
 		if (route === "/api/notify/test" && req.method === "POST") {
 			const body = await readBody(req);
 			const agent = body.agent || "";
 			if (!fs.existsSync(P.agentNotifyCore)) return json(res, 400, { ok: false, error: "未找到 agent-notify 核心" });
 			const args = ["test"];
+			if(agent&&!Object.hasOwn(AGENTS,agent))throw Error("未知 Agent");
 			if (agent) args.push("--agent", agent);
-			const r = await run("bash", [P.agentNotifyCore, ...args], 30000);
-			return json(res, 200, { ok: r.ok, output: r.stdout || r.stderr });
+			const r = await run("bash", [P.agentNotifyCore, ...args], 30000,{...process.env,COCKPIT_RETRY:body.retry?"1":"0"});
+			return json(res, 200, { ok: r.ok && !/✗/.test(r.stdout), output:r.stdout.split("\n").map(l=>l.replace(/已播放.*/,"已排队")).filter(l=>/^(终端通知|本机提示音|桌面弹窗|Bark 推送|WLED 灯带)/.test(l)).join("\n") });
 		}
-		if (route === "/api/notify/mode" && req.method === "POST") {
-			const body = await readBody(req);
-			const mode = String(body.mode || "");
-			if (!["present", "away", "phone", "local", "all", "off"].includes(mode)) return json(res, 400, { ok: false, error: "无效模式" });
-			if (mode === "present" || mode === "away") {
-				await notifySet("presence", mode);
-				return json(res, 200, { ok: true, output: mode === "away" ? "已切换到离开电脑模式" : "已切换到在电脑前模式" });
-			}
-			const r = await run("bash", [P.agentNotifyCore, "mode", mode]);
-			return json(res, r.ok ? 200 : 400, { ok: r.ok, output: r.stdout || r.stderr });
-		}
-
 		// ---- agent 配置 ----
 		let m;
 		if ((m = route.match(/^\/api\/agent\/(pi|claude-code|codex)\/model-check$/)) && req.method === "POST") {
@@ -1029,68 +1114,18 @@ const server = http.createServer(async (req, res) => {
 			const config = await modelCheckConfig(m[1], body.id, body.model);
 			return json(res, 200, await checkModel(config, body.model));
 		}
-		if ((m = route.match(/^\/api\/agent\/(pi|claude-code|codex)\/remove-models$/)) && req.method === "POST") {
-			const body = await readBody(req);
-			const changed = await undoStore.change(providerFiles[m[1]], () => removeCheckedModels(m[1], body.id, body.models));
-			return json(res, 200, { ok: true, ...changed.result, undoToken: changed.undoToken });
-		}
-		if ((m = route.match(/^\/api\/agent\/([\w-]+)\/config$/)) && req.method === "PUT") {
-			const agent = m[1];
-			const body = await readBody(req);
-			if (agent === "pi") await savePiSettings(body);
-			else if (agent === "claude-code") await saveClaudeSettings(body);
-			else if (agent === "codex") await saveCodexConfig(body);
-			else return json(res, 404, { error: "未知 agent" });
-			return json(res, 200, { ok: true });
-		}
-		if ((m = route.match(/^\/api\/agent\/pi\/providers?$/)) && (req.method === "POST" || req.method === "PUT")) {
-			const body = await readBody(req);
-			const changed = body.action === "delete" ? await undoStore.change(P.piModels, () => savePiProvider("delete", body)) : (await savePiProvider(body.action || "update", body), {});
-			return json(res, 200, { ok: true, undoToken: changed.undoToken });
-		}
-		if ((m = route.match(/^\/api\/agent\/codex\/auth$/)) && req.method === "PUT") {
-			const body = await readBody(req);
-			await saveCodexAuth(body.apiKey || "");
-			return json(res, 200, { ok: true });
-		}
-		if ((m = route.match(/^\/api\/agent\/codex\/providers?$/)) && (req.method === "POST" || req.method === "PUT")) {
-			const body = await readBody(req);
-			let result;
-			if (body.action === "gen-profile") result = { bundle: await generateCodexProfileBundle(String(body.id || "")) };
-			else if (body.action === "delete") {
-				const changed = await undoStore.change(P.codexConfig, () => saveCodexProvider("delete", body));
-				result = { profileRefs: changed.result, undoToken: changed.undoToken };
-			} else result = { profileRefs: await saveCodexProvider(body.action || "update", body) };
-			return json(res, 200, { ok: true, ...result });
-		}
 		if ((m = route.match(/^\/api\/agent\/codex\/mcp$/)) && req.method === "POST") {
 			const body = await readBody(req);
 			const name = String(body.name || "").trim();
-			if (!/^[\w-]+$/.test(name)) throw new Error("无效的 MCP server 名称: " + JSON.stringify(name || ""));
-			let r;
-			if (body.action === "add") {
-				const cmd = String(body.command || "").trim();
-				if (!cmd) throw new Error("启动命令不能为空");
-				r = await run(CODEX_BIN, ["mcp", "add", name, "--", ...cmd.split(/\s+/)], 60000);
-			} else if (body.action === "remove") {
-				r = await run(CODEX_BIN, ["mcp", "remove", name], 30000);
-			} else {
-				throw new Error("未知操作: " + body.action);
-			}
-			if (!r.ok) throw new Error((r.stderr || r.stdout || "codex mcp " + body.action + " 失败").trim());
-			return json(res, 200, { ok: true, output: (r.stdout || r.stderr || "").trim() });
+			if (!/^[\w-]+$/.test(name)) throw new Error("无效的 MCP 服务名称");
+			const plan=await history.preview('兼容接口',()=>mcp.update('codex',{...body,name}));
+			return json(res,200,plan.token?await history.commit(plan.token):{ok:true});
 		}
-		if ((m = route.match(/^\/api\/agent\/claude-code\/providers?$/)) && (req.method === "POST" || req.method === "PUT")) {
-			const body = await readBody(req);
-			const changed = body.action === "delete" ? await undoStore.change(P.claudeProviders, () => saveClaudeProvider("delete", body)) : null;
-			const applied = changed ? null : await saveClaudeProvider(body.action || "update", body);
-			return json(res, 200, { ok: true, ...(applied ? { applied } : {}), undoToken: changed?.undoToken });
-		}
-
 		// ---- skills ----
 		if ((m = route.match(/^\/api\/skills\/([\w-]+)$/)) && req.method === "POST") {
 			const body = await readBody(req);
 			const r = await manageSkill(m[1], body.action, body.name, body.source);
+			await manager.log(m[1],"skill",body.action,body.name,true);
 			return json(res, 200, { ok: true, result: r });
 		}
 
@@ -1099,6 +1134,7 @@ const server = http.createServer(async (req, res) => {
 			const body = await readBody(req);
 			if (body.action === "delete") {
 				const r = await deletePiExtension(body.name);
+				await manager.log("pi","extension","delete",body.name,true);
 				return json(res, 200, { ok: true, result: r });
 			}
 			return json(res, 400, { error: "未知操作" });
@@ -1114,6 +1150,7 @@ const server = http.createServer(async (req, res) => {
 				{ id: "notify", label: "agent-notify 通知配置", path: P.agentNotifyConf, lang: "ini" },
 				{ id: "pi-settings", label: "Pi 设置", path: P.piSettings, lang: "json" },
 				{ id: "pi-models", label: "Pi 模型/Provider", path: P.piModels, lang: "json" },
+				{ id: "pi-mcp", label: "Pi MCP", path:P.piMcp, lang:"json" },
 				{ id: "pi-auth", label: "Pi 登录凭据", path: P.piAuth, lang: "json" },
 				{ id: "claude-providers", label: "Claude Code Provider 配方", path: P.claudeProviders, lang: "json" },
 				{ id: "claude-settings", label: "Claude Code 设置", path: P.claudeSettings, lang: "json" },
@@ -1130,7 +1167,7 @@ const server = http.createServer(async (req, res) => {
 
 		return json(res, 404, { error: "not found: " + route });
 	} catch (e) {
-		return json(res, 500, { error: e.message || String(e) });
+		return json(res, 500, { error: route.startsWith("/api/transfer/") ? "迁移失败，请核对口令、配置包及文件格式" : e instanceof SyntaxError ? "配置格式无效" : e.message || "操作失败" });
 	}
 });
 
