@@ -579,6 +579,15 @@ function renderModels() {
     </div>`;
   }
   panel.innerHTML = html;
+  panel.querySelectorAll("tbody .ops").forEach((ops, index) => {
+    const provider = (a.providers || [])[index];
+    if (!provider) return;
+    const button = document.createElement("button");
+    button.className = "btn small";
+    button.textContent = "检测";
+    button.onclick = () => checkProviderModels(modelsAgent, provider.id);
+    ops.prepend(button);
+  });
 }
 
 async function saveClaudeCode() {
@@ -998,5 +1007,6 @@ async function loadState() {
 
 loadState().catch((e) => toast("加载失败: " + e.message, true));
 </script>
+<script src="/model-check.js"></script>
 </body>
 </html>

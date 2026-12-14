@@ -13,6 +13,11 @@
  */
 "use strict";
 
+if (Number(process.versions.node.split(".")[0]) < 18 || typeof fetch !== "function" || typeof Object.hasOwn !== "function" || typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
+	console.error(`agent-cockpit 需要支持 fetch 的 Node.js 18+，当前为 ${process.version}；请通过 bin/agent-cockpit 启动或升级 Node.js。`);
+	process.exit(1);
+}
+
 const http = require("node:http");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
@@ -20,6 +25,8 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFile, spawn } = require("node:child_process");
+
+const { checkModel } = require("./model-check");
 
 const VERSION = "1.0.0";
 const HOME = os.homedir();
@@ -562,6 +569,69 @@ async function buildState() {
 	return state;
 }
 
+// ---------------------------------------------------------------- 模型检测
+async function modelCheckConfig(agent, id, model, forCheck = true) {
+	if (typeof id !== "string" || !id || typeof model !== "string" || !model) throw new Error("请选择 provider 和模型");
+	if (agent === "pi") {
+		const store = await readJson(P.piModels);
+		const p = Object.hasOwn(store?.providers || {}, id) ? store.providers[id] : null;
+		const m = p?.models?.find((m) => m.id === model);
+		if (!m) throw new Error("模型已不存在，请刷新页面");
+		if (!forCheck) return;
+		const auth = await readJson(P.piAuth);
+		const credential = auth?.[id];
+		if (!p.apiKey && credential?.type === "oauth") throw new Error("此 provider 使用 OAuth，当前检测仅支持 API Key 配置");
+		return { ...p, ...m, apiKey: p.apiKey || (credential?.type === "api_key" ? credential.key : ""), headers: { ...p.headers, ...m.headers }, authStyle: p.authHeader ? "bearer" : "api-key" };
+	}
+	if (agent === "claude-code") {
+		const store = await readClaudeProviders();
+		const p = Object.hasOwn(store.providers, id) ? store.providers[id] : null;
+		const settings = (await readJson(P.claudeSettings)) || {};
+		if (!p || (p.model || settings.model) !== model) throw new Error("模型已变更，请刷新页面");
+		if (!forCheck) return;
+		const env = settings.env || {};
+		const field = p.authStyle === "api-key" ? "ANTHROPIC_API_KEY" : "ANTHROPIC_AUTH_TOKEN";
+		return { ...p, api: "anthropic-messages", apiKey: p.apiKey || env[field] || process.env[field] || "" };
+	}
+	if (agent === "codex") {
+		const text = await fsp.readFile(P.codexConfig, "utf8");
+		const providers = tomlParseProviders(text);
+		const p = Object.hasOwn(providers, id) ? providers[id] : null;
+		const models = p?.models?.length ? p.models : (tomlGetTop(text, "model_provider") === id ? [tomlGetTop(text, "model")] : []);
+		if (!p || !models.includes(model)) throw new Error("模型已不存在，请刷新页面");
+		if (!forCheck) return;
+		if (p.env_key && !process.env[p.env_key]) throw new Error(`服务进程未读取到环境变量 ${p.env_key}，请配置服务环境后重试`);
+		if (p.wire_api && p.wire_api !== "responses") throw new Error("当前仅支持 responses 协议的 Codex provider");
+		const auth = await readJson(P.codexAuth);
+		const apiKey = p.env_key ? process.env[p.env_key] : (p.experimental_bearer_token || auth?.OPENAI_API_KEY || "");
+		if (!apiKey && p.requires_openai_auth !== false) throw new Error("未找到 API Key；OAuth 登录暂不支持检测");
+		return { baseUrl: p.base_url, api: "openai-responses", apiKey };
+	}
+	throw new Error("未知 agent");
+}
+
+async function removeCheckedModels(agent, id, selected) {
+	if (!Array.isArray(selected) || !selected.length || selected.some((m) => typeof m !== "string" || !m)) throw new Error("请选择要删除的模型");
+	for (const model of selected) await modelCheckConfig(agent, id, model, false);
+	if (agent === "claude-code") {
+		await saveClaudeProvider("delete", { id });
+		return { message: "配方已删除；已应用到 Claude Code settings.json 的配置仍保留" };
+	}
+	if (agent === "pi") {
+		const settings = (await readJson(P.piSettings)) || {};
+		if (settings.defaultProvider === id && selected.includes(settings.defaultModel)) throw new Error("选中了当前默认模型，请先切换默认模型再删除");
+		const store = await readJson(P.piModels);
+		store.providers[id].models = store.providers[id].models.filter((m) => !selected.includes(m.id));
+		await writeJsonSafe(P.piModels, store);
+		return { message: "所选模型已移除，provider 和其他模型保留" };
+	}
+	const text = await fsp.readFile(P.codexConfig, "utf8");
+	if (tomlGetTop(text, "model_provider") === id && selected.includes(tomlGetTop(text, "model"))) throw new Error("选中了当前默认模型，请先切换默认模型再删除");
+	const p = tomlParseProviders(text)[id];
+	const profileRefs = await saveCodexProvider("update", { id, models: (p.models || []).filter((m) => !selected.includes(m)) });
+	return { message: "所选模型已移除" + (profileRefs.length ? `；请重新生成 /model 配置：${profileRefs.join("、")}` : "") };
+}
+
 // ---------------------------------------------------------------- 写操作
 async function saveNotifyConf(conf) {
 	if (conf.presence !== undefined && !["present", "away"].includes(conf.presence)) throw new Error("无效工作模式");
@@ -930,6 +1000,10 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			return res.end(html);
 		}
+		if (req.method === "GET" && route === "/model-check.js") {
+			res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+			return res.end(await fsp.readFile(path.join(WEB_DIR, "model-check.js"), "utf8"));
+		}
 		if (req.method === "GET" && route === "/api/state") {
 			return json(res, 200, await buildState());
 		}
@@ -963,6 +1037,15 @@ const server = http.createServer(async (req, res) => {
 
 		// ---- agent 配置 ----
 		let m;
+		if ((m = route.match(/^\/api\/agent\/(pi|claude-code|codex)\/model-check$/)) && req.method === "POST") {
+			const body = await readBody(req);
+			const config = await modelCheckConfig(m[1], body.id, body.model);
+			return json(res, 200, await checkModel(config, body.model));
+		}
+		if ((m = route.match(/^\/api\/agent\/(pi|claude-code|codex)\/remove-models$/)) && req.method === "POST") {
+			const body = await readBody(req);
+			return json(res, 200, { ok: true, ...await removeCheckedModels(m[1], body.id, body.models) });
+		}
 		if ((m = route.match(/^\/api\/agent\/([\w-]+)\/config$/)) && req.method === "PUT") {
 			const agent = m[1];
 			const body = await readBody(req);

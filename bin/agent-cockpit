@@ -15,11 +15,19 @@ PID_FILE="/tmp/agent-cockpit.pid"
 LOG_FILE="/tmp/agent-cockpit.log"
 PORT="${COCKPIT_PORT:-8621}"
 
-# 找 node:优先 PATH,其次 pi 自带的 node
+# 模型检测依赖 Node.js 18+ 的 fetch、AbortSignal.timeout 等内置 API。
+node_supported() {
+    [ -x "$1" ] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 && typeof fetch === "function" && typeof Object.hasOwn === "function" && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? 0 : 1)' >/dev/null 2>&1
+}
+
+# systemd 的 PATH 可能优先命中旧版系统 node，逐个确认兼容后再使用。
 find_node() {
-    if command -v node >/dev/null 2>&1; then command -v node; return; fi
-    for n in "$HOME"/.local/share/pi-node/*/bin/node; do
-        [ -x "$n" ] && { echo "$n"; return; }
+    local n
+    while IFS= read -r n; do
+        node_supported "$n" && { echo "$n"; return; }
+    done < <(type -aP node 2>/dev/null)
+    for n in "$HOME"/.local/share/pi-node/*/bin/node "$HOME"/.nvm/versions/node/*/bin/node; do
+        node_supported "$n" && { echo "$n"; return; }
     done
     echo ""
 }
@@ -55,7 +63,7 @@ case "${1:-start}" in
         ;;
     serve)
         NODE="$(find_node)"
-        [ -z "$NODE" ] && { echo "未找到 node(请安装 node 或确认 pi 已安装)"; exit 1; }
+        [ -z "$NODE" ] && { echo "未找到兼容的 Node.js 18+(请升级 Node.js 或确认 pi 自带的 node 已安装)"; exit 1; }
         exec "$NODE" "$DIR/server/server.js"
         ;;
     start|restart)
@@ -68,7 +76,7 @@ case "${1:-start}" in
             exit 0
         fi
         NODE="$(find_node)"
-        [ -z "$NODE" ] && { echo "未找到 node(请安装 node 或确认 pi 已安装)"; exit 1; }
+        [ -z "$NODE" ] && { echo "未找到兼容的 Node.js 18+(请升级 Node.js 或确认 pi 自带的 node 已安装)"; exit 1; }
         nohup "$NODE" "$DIR/server/server.js" > "$LOG_FILE" 2>&1 &
         echo $! > "$PID_FILE"
         sleep 1

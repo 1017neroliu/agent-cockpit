@@ -13,7 +13,7 @@ agent-cockpit         # 启动并打开浏览器(http://127.0.0.1:8621)
 
 其它命令:`agent-cockpit stop | status | serve(前台调试) | restart`。
 
-依赖:Node.js(有 pi 就有;启动器会自动找 pi 自带的 node)。零 npm 依赖。
+依赖:Node.js 18+(有 pi 就有;启动器会跳过旧版系统 Node.js，自动查找 PATH、pi 或 nvm 中兼容的版本)。零 npm 依赖。
 
 ## 功能
 
@@ -41,6 +41,10 @@ agent-cockpit         # 启动并打开浏览器(http://127.0.0.1:8621)
 
 API Key 一律不回显明文,只显示掩码;留空 = 不修改。
 
+每个 Provider 行提供「检测」按钮，按配置的模型列表逐个发送真实请求，展示结果与耗时；支持停止检测和重新检测。支持 OpenAI Chat Completions / Responses、Anthropic Messages、Google Generative AI，每个模型超时 30 秒，可能产生少量调用费用。密钥只在服务端读取，OAuth 和命令解析密钥暂不支持；环境变量必须对面板服务进程可见。
+
+检测未通过的模型可以手动勾选，确认后移除；不会自动删除。Pi / Codex 保留 Provider、密钥和其他模型，当前默认模型必须先切换后再删除；Codex 已生成的 `/model` 配置需按提示重新生成。Claude Code 的删除目标为单模型 Provider 配方，已应用到 `settings.json` 的配置保留。认证失败、限流或超时均可能是暂时问题，可先重试再决定是否删除。
+
 ### 🧩 Skills
 Claude Code / Pi / 共享 `~/.agents/skills` 三组:列表(读 SKILL.md 元数据)、按名称过滤、从模板创建、停用/启用(目录改名 `.disabled`)、删除。
 
@@ -63,8 +67,13 @@ Pi 扩展列表(可删除,删除前自动备份)、Pi npm/git 包展示;Claude C
 agent-cockpit/
 ├── bin/agent-cockpit     # 启动器(start/stop/status/serve,自动找 node)
 ├── server/server.js      # HTTP + API(零依赖 Node,绑定 127.0.0.1)
-└── web/index.html        # 单文件前端(原生 HTML/CSS/JS,无构建)
+├── server/model-check.js # 模型协议请求与检测结果校验
+├── server/model-check.test.js # 检测与隔离配置集成测试
+├── web/index.html        # 原生 HTML/CSS/JS,无构建
+└── web/model-check.js    # 检测进度、选择删除与重试交互
 ```
+
+运行模型检测相关测试：`node --test server/model-check.test.js`。测试使用模拟上游和临时 HOME，不会调用真实模型或修改用户配置。
 
 ## 常见问题
 
