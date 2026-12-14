@@ -562,7 +562,18 @@ renderPlugins = function () {
     const button = document.createElement("button"); button.className = "btn small danger"; button.textContent = "删除扩展"; button.onclick = () => delPiExt(ext.name);
     ops.appendChild(button); row.append(desc, ops); $("extension-list").appendChild(row);
   }
-  $("plugin-search").oninput = (event) => { uiState.pluginQuery = event.target.value; renderPlugins(); $("plugin-search").focus(); };
+  $('plugin-search').oninput = ({target, isComposing}) => {
+    if (isComposing) return;
+    const {selectionStart, selectionEnd, selectionDirection} = target;
+    uiState.pluginQuery = target.value;
+    renderPlugins();
+    const search = $('plugin-search');
+    search.focus({preventScroll:true});
+    search.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  };
+  $('plugin-search').oncompositionend = event => {
+    if (event.target.value !== uiState.pluginQuery) event.target.oninput(event);
+  };
   $("plugin-source").onchange = (event) => { uiState.pluginSource = event.target.value; renderPlugins(); };
   $("plugin-status").onchange = (event) => { uiState.pluginStatus = event.target.value; renderPlugins(); };
   $("open-codex-skills").onclick = () => { skillsAgent = "codex"; renderSkills(); showView("skills"); };

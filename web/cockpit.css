@@ -279,6 +279,13 @@ dialog .record.empty { padding:18px; }
 dialog input[type=number] { min-width:95px; max-width:210px; }
 #prices { margin-left:auto; }
 @media(max-width:600px){dialog.cockpit-dialog{padding:16px;} #prices{margin-left:0;} .batch label{flex-wrap:wrap;} }
+#skills-panel .batch { display:grid; grid-template-columns:auto minmax(195px,1fr) minmax(175px,1fr) auto; gap:12px 18px; }
+#skills-panel .batch label { flex-wrap:nowrap; white-space:nowrap; min-width:0; }
+#skills-panel .batch select { min-width:0; width:100%; }
+#skills-panel .batch small { grid-column:1/-1; }
+@media(max-width:820px){ #skills-panel .batch { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:530px){ #skills-panel .batch { grid-template-columns:1fr; } }
+.plugin-hint:not(:empty) { color:var(--warn); margin:8px 0; }
 .badge.info { color:var(--fg2); }
 #check-count { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .diff .added { background:#3fb95014; }

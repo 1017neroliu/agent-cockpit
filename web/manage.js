@@ -40,6 +40,7 @@ async function manageConfig(type, data) {
   );
 }
 function unsupported(item, action) {
+  if (action === 'check' && item.agent === 'pi' && !item.name) return '请先填写插件标识（例如 npm:memory）';
   if (action === 'check')
     return item.agent === 'pi' && /^npm:(?:@[\w.-]+\/)?[\w.-]+$/.test(item.name)
       ? ''
@@ -130,6 +131,13 @@ function batchTools(panel, items, kind) {
   const bar = document.createElement('div');
   bar.className = 'row batch';
   bar.innerHTML = `<label><input type="checkbox"> 全选当前结果</label>${skill ? `<label>同步目标 <select aria-label="同步目标">${optionAgents()}<option value="shared">共享目录</option></select></label>` : ''}<select aria-label="批量操作">${actions.map((v) => `<option value="${v}">${verbs[v]}</option>`).join('')}</select><span tabindex="0"><button class="btn small" disabled>执行所选</button></span><small role="status"></small>`;
+  if (skill) {
+    const label = document.createElement('label');
+    label.textContent = '批量操作';
+    const action = bar.querySelector('[aria-label="批量操作"]');
+    action.before(label);
+    label.append(action);
+  }
   const table = panel.querySelector('.table-scroll');
   if (!table) return;
   if (skill) table.before(bar);
@@ -238,13 +246,20 @@ function pluginTools(panel, items) {
   panel.append(card);
   const input = card.querySelector('input');
   const [agentSelect, operation] = card.querySelectorAll('select');
+  const hint = document.createElement('p');
+  hint.className = 'muted plugin-hint';
+  hint.setAttribute('role', 'status');
+  card.querySelector('.batch').after(hint);
   card.onchange = input.oninput = () => {
     for (const option of operation.options) {
       option.title = unsupported({ agent: agentSelect.value, name: input.value.trim() }, option.value);
       option.disabled = !!option.title;
     }
     const button = card.querySelector('button');
-    button.title = operation.selectedOptions[0]?.title || '';
+    const checkReason = operation.querySelector('[value=check]').title;
+    operation.title = checkReason ? '检查更新：' + checkReason : '';
+    button.title = operation.selectedOptions[0]?.title || (!input.value.trim() ? '请先填写插件标识' : '');
+    hint.textContent = agentSelect.value === 'pi' && checkReason ? operation.title : '';
     button.disabled = !!button.title || !input.value.trim();
   };
   card.onchange();
