@@ -173,6 +173,8 @@ const eventLabels = {
   agent: '全部 Agent',
   ...Object.fromEntries(CHANNELS.map((c) => [c.key, c.name])),
 };
+const retryPolicy =
+  '失败自动重试上限为 0 次。手动重试仅向当前启用通道重新发送测试消息，不重放原始内容。通道接受或排队不等于用户已收到。';
 async function showEvents() {
   const { events } = await api('/api/events');
   const tests = recentNotices.map((r) => ({
@@ -193,16 +195,27 @@ async function showEvents() {
   const keys = ['agent', 'kind', 'channel', 'status'];
   const d = modal(
     '通知记录',
-    `<p class="muted">仅记录状态，不保留消息正文。已排队或通道已接受均不代表送达。重试仅向当前启用通道发送新的测试消息，不会重放原消息。</p><div class="filters">${keys.map((k, i) => `<label>${['Agent', '事件', '通道', '结果'][i]}<select><option value="">全部</option>${[...new Set(all.map((r) => r[k]))].map((v) => `<option value="${esc(v)}">${esc(label(v))}</option>`).join('')}</select></label>`).join('')}</div><div id="event-list"></div>`,
+    `<p class="muted">${retryPolicy}仅记录状态，不保留消息正文。每条记录按本次发送统计。</p><div class="filters">${keys.map((k, i) => `<label>${['Agent', '事件', '通道', '结果'][i]}<select><option value="">全部</option>${[...new Set(all.map((r) => r[k]))].map((v) => `<option value="${esc(v)}">${esc(label(v))}</option>`).join('')}</select></label>`).join('')}</div><div id="event-list"></div>`,
   );
   const filters = [...d.querySelectorAll('select')];
+  // retry 仅标记手动重发，不是原消息的累计发送次数。旧事件每行对应一次通道调用。
+  const attempts = (r) =>
+    ['muted', 'quiet', 'skipped'].includes(r.status)
+      ? '—'
+      : Number.isSafeInteger(r.attempts) && r.attempts > 0
+        ? r.attempts
+        : 1;
+  const nextRetry = (r) =>
+    r.status === 'failed' && Number.isFinite(r.nextRetryAt) && r.nextRetryAt > Date.now()
+      ? formatTime(r.nextRetryAt)
+      : '—';
   function render() {
     const rows = all.filter((r) => filters.every((f, i) => !f.value || r[keys[i]] === f.value));
     $('event-list').innerHTML =
       rows
         .map(
           (r) =>
-            `<div class="record row"><small>${esc(formatTime(r.time))}</small>${keys.map((k) => esc(label(r[k]))).join(' · ')}${r.retry ? ' · 重试' : ''}${r.status === 'failed' ? `<span class="bad">${esc(r.reason || '通道未接受请求')}</span><button class="btn small" data-retry="${esc(r.agent)}">重发测试消息</button>` : ''}</div>`,
+            `<div class="record row"><small>${esc(formatTime(r.time))}</small>${keys.map((k) => esc(label(r[k]))).join(' · ')}${r.retry ? ' · 手动重发' : ''}<small>尝试次数 ${attempts(r)}　下次重试时间 ${esc(nextRetry(r))}</small>${r.status === 'failed' ? `<span class="bad">${esc(r.reason || '通道未接受请求')}</span><button class="btn small" data-retry="${esc(r.agent)}">重发测试消息</button>` : ''}</div>`,
         )
         .join('') || '暂无匹配记录。';
   }
@@ -382,6 +395,7 @@ async function commandSearch() {
 }
 function mountWorkspace() {
   $('file-restore').insertAdjacentHTML('afterend', '<button class="btn" id="audit-open">版本与审计</button>');
+  $('notify-save').parentElement.insertAdjacentHTML('afterend', `<p class="muted scope">${retryPolicy}</p>`);
   $('notify-save').parentElement.insertAdjacentHTML(
     'beforeend',
     '<button class="btn" id="events-open">通知记录</button>',
