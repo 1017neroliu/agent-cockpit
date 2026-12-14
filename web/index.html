@@ -109,7 +109,7 @@ pre.report.show { display: block; }
       <button data-view="files">配置文件</button>
     </nav>
     <span class="environment">本地环境</span>
-    <button class="refresh" aria-label="刷新" title="刷新配置" onclick="loadState()"></button>
+    <button class="refresh" aria-label="刷新" title="刷新配置" onclick="refreshConfig()"></button>
   </div>
 </header>
 <main>
@@ -394,7 +394,7 @@ function renderModels() {
     const b = document.createElement("button");
     b.textContent = S.agents[id].label;
     b.className = id === modelsAgent ? "active" : "";
-    b.onclick = () => { modelsAgent = id; renderModels(); syncRoute("models"); };
+    b.onclick = () => changeModelTab(id);
     tabs.appendChild(b);
   }
   const panel = $("models-panel");

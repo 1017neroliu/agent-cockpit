@@ -346,7 +346,7 @@ async function commandSearch() {
       .slice(0, 80);
     draw();
   }
-  function choose(i) {
+  async function choose(i) {
     const r = results[i];
     if (!r) return;
     d.close();
@@ -354,7 +354,7 @@ async function commandSearch() {
       location.hash = 'files?file=' + encodeURIComponent(r.terms);
       return;
     }
-    showView(r.view);
+    if (!(await showView(r.view))) return;
     if (!$('view-' + r.view).classList.contains('active')) return;
     r.prepare?.();
     syncRoute(r.view);

@@ -74,8 +74,8 @@ function updateDrafts() {
   const add = (label,view,id,agent) => {
     const button = document.createElement('button');
     button.textContent = label;
-    button.onclick = () => {
-      showView(view);
+    button.onclick = async () => {
+      if (!await showView(view)) return;
       if (!$("view-"+view).classList.contains('active')) return;
       if(agent){modelsAgent=agent;renderModels();syncRoute();}
       const field=$(id);field?.scrollIntoView({block:'center'});field?.focus({preventScroll:true});
@@ -94,17 +94,73 @@ function confirmDiscard(kind) {
   return !dirty || confirm(`有未保存的${kind === "notify" ? "通知配置" : "文件修改"}，确定放弃这些修改？`);
 }
 
-showView = function (name) {
-  if (!document.querySelector(`nav button[data-view="${name}"]`)) name = "overview";
-  const current = document.querySelector("nav button.active")?.dataset.view;
-  if(current==='files' && name!=='files' && fileSession && !fileSession.masked){
-    if(!confirmDiscard('file'))return;
-    fileSession=null;uiState.fileDirty=false;$('file-editor').value='';updateDrafts();
+// 切页时可将掩码草稿留在内存，切文件和离开明文编辑时必须先决定是否放弃。
+function draftChoice(action, canLeave = false) {
+  return new Promise(resolve => {
+    const d = document.createElement('dialog');
+    d.className = 'cockpit-dialog draft-dialog';
+    d.innerHTML = `<form method="dialog"><h2>${esc(action)}前有未保存修改</h2>
+      <p>${canLeave ? '可保留草稿并继续切换，稍后从顶栏返回。' : '保留修改将停留在当前页面。'}放弃后将恢复已保存的内容。</p>
+      <div class="row"><button class="btn primary" autofocus value="keep">保留修改</button>
+      <button class="btn danger" value="discard">放弃修改</button>${canLeave ? '<button class="btn" value="cancel">取消</button>' : ''}</div></form>`;
+    d.onclose = () => { d.remove(); resolve(d.returnValue || 'cancel'); };
+    document.body.append(d);
+    d.showModal();
+  });
+}
+function discardFile() {
+  if (!fileSession) return;
+  $('file-editor').value = fileSession.content;
+  updateEditor();
+}
+function discardNotify() {
+  notifyDraft.clear();
+  renderNotify();
+}
+function discardModels(agent) {
+  for (const [key, draft] of modelDrafts) if (!agent || draft.agent === agent) modelDrafts.delete(key);
+  renderModels();
+  updateDrafts();
+}
+async function changeModelTab(id) {
+  if (modelsAgent !== id && [...modelDrafts.values()].some(d => d.agent === modelsAgent)) {
+    const choice = await draftChoice('切换 Agent', true);
+    if (choice === 'cancel') { syncRoute('models'); return; }
+    if (choice === 'discard') discardModels(modelsAgent);
+  }
+  modelsAgent = id; renderModels(); syncRoute('models');
+}
+async function refreshConfig() {
+  if (uiState.fileDirty || uiState.notifyDirty || modelDrafts.size) {
+    if (await draftChoice('刷新全部配置') !== 'discard') return;
+    discardFile(); discardNotify(); discardModels();
+  }
+  await loadState();
+  if ($('view-files').classList.contains('active')) await initFiles();
+}
+showView = async function (name) {
+  if (!document.querySelector(`nav button[data-view="${name}"]`)) name = 'overview';
+  const current = document.querySelector('nav button.active')?.dataset.view;
+  const dirty = current === 'files' ? uiState.fileDirty : current === 'notify' ? uiState.notifyDirty :
+    current === 'models' && [...modelDrafts.values()].some(d => d.agent === modelsAgent);
+  if (current !== name && dirty) {
+    const canLeave = current !== 'files' || fileSession.masked;
+    const choice = await draftChoice('切换标签', canLeave);
+    if (choice === 'cancel' || (!canLeave && choice === 'keep')) { syncRoute(current); return false; }
+    if (choice === 'discard') {
+      if (current === 'files') discardFile();
+      else if (current === 'notify') discardNotify();
+      else discardModels(modelsAgent);
+    }
+  }
+  if (current === 'files' && name !== current && fileSession && !fileSession.masked) {
+    fileSession = null; $('file-editor').value = ''; updateEditor();
   }
   originalShowView(name);
   if (current !== name) window.scrollTo(0, 0);
   if (!routing) syncRoute(name);
   enhanceAccessibility();
+  return true;
 };
 function syncRoute(view = document.querySelector("nav button.active")?.dataset.view || "overview") {
   const params = new URLSearchParams();
@@ -114,19 +170,24 @@ function syncRoute(view = document.querySelector("nav button.active")?.dataset.v
   const next = `#${view}${params.size ? "?" + params : ""}`;
   if (location.hash !== next) history.replaceState(null, "", next);
 }
-function applyRoute() {
+async function applyRoute() {
   if (!S) return;
   const [view, query] = location.hash.slice(1).split("?");
   const params = new URLSearchParams(query);
   const agent = params.get("agent");
   if (Object.hasOwn(S.agents, agent || "")) {
+    if (view === 'models' && $('view-models').classList.contains('active') && modelsAgent !== agent) {
+      await changeModelTab(agent);
+      return;
+    }
     if (view === "models") modelsAgent = agent;
     if (view === "skills") skillsAgent = agent;
   }
   routing = true;
-  showView(view || "overview");
-  renderModels(); renderSkills();
+  const shown = await showView(view || "overview");
   routing = false;
+  if (!shown) return;
+  renderModels(); renderSkills();
   if(view!=="files")syncRoute();
 }
 window.addEventListener("hashchange", applyRoute);
@@ -317,7 +378,12 @@ function setupModelForms(agent) {
   for (const button of panel.querySelectorAll('button[onclick^="save"],button[onclick^="add"]')) {
     if (button.getAttribute('onclick').startsWith('save')) button.insertAdjacentHTML('afterbegin',icon('save'));
     button.dataset.draftKey=modelsAgent+button.getAttribute('onclick');
-    trackChanges(button.closest('.card'),button);
+    const discard = document.createElement('button');
+    discard.className = 'btn discard-card';
+    discard.textContent = '放弃修改';
+    discard.onclick = () => { modelDrafts.delete(button.dataset.draftKey); renderModels(); updateDrafts(); };
+    button.after(discard);
+    trackChanges(button.closest('.card'),button, dirty => { discard.disabled = !dirty; });
   }
   const counts = Object.values(S.agents).map(a => `${a.label} ${a.providers.length}`).join(' ＋ ');
   const table = panel.querySelector('.table-scroll');
@@ -340,6 +406,7 @@ function updateEditor() {
   const editor = $('file-editor');
   uiState.fileDirty = !!fileSession && editor.value !== fileSession.content.replace(/\r\n?/g,'\n');
   updateDrafts();
+  $('file-discard').disabled = !uiState.fileDirty;
   $('file-save').disabled = editor.readOnly || !uiState.fileDirty;
   $('file-save').classList.toggle('primary',!$('file-save').disabled);
   paintEditor();
@@ -411,6 +478,7 @@ renderNotify = function () {
   const bark = $("f-bark_key");
   if (bark) { bark.value = ""; bark.placeholder = passwordHint(c.bark_key); }
   trackChanges($('view-notify'), $('notify-save'), dirty => {
+    $('notify-discard').disabled = !dirty;
     uiState.notifyDirty = dirty;updateDrafts();
     $('notify-unsaved').textContent = dirty ? '有未保存修改' : '配置已同步';
   });
@@ -592,7 +660,13 @@ initFiles = async function () {
 };
 loadFile = async function (options = {}) {
   const path = $("file-select").value;
-  if (!options.force && !confirmDiscard("file")) { $("file-select").value = currentFile; return; }
+  if (!options.force && uiState.fileDirty) {
+    $('file-select').value = currentFile;
+    if (await draftChoice(path === currentFile ? '重新加载' : '切换文件') !== 'discard') {
+      syncRoute('files'); return;
+    }
+    $('file-select').value = path;
+  }
   try {
     const result = await api("/api/files/read", { method: "POST", body: JSON.stringify({ path, ...options }) });
     currentFile = path; fileSession = { ...result, path };
@@ -638,14 +712,16 @@ saveFile = () => previewFile(false);
 function mountControls() {
   const notify = $("view-notify");
   const bar = document.createElement("div"); bar.className = "action-bar";
-  bar.innerHTML = '<button id="notify-save" class="btn" disabled onclick="saveNotify()">' + icon("save") + '保存通知配置</button><span id="notify-unsaved" role="status">配置已同步</span>';
+  bar.innerHTML = '<button id="notify-save" class="btn" disabled onclick="saveNotify()">' + icon("save") + '保存通知配置</button><button id="notify-discard" class="btn" disabled>放弃修改</button><span id="notify-unsaved" role="status">配置已同步</span>';
   notify.prepend(bar);
   const bottom = [...notify.children].reverse().find((el) => el.classList.contains("row")); if (bottom) bottom.remove();
+  $('notify-discard').onclick = discardNotify;
   const warning = document.createElement("div"); warning.className = "warning"; warning.setAttribute("role", "note"); warning.textContent = "隐私提醒：离开模式会将当前对话最后 10 行输出随通知发送到已启用通道，手机推送内容可能包含密钥、内部地址或业务数据。启用前请确认接收端与输出内容。";
   bar.after(warning);
   const files = $("view-files");
-  files.innerHTML = `<div class="card"><h2>配置文件 · 安全编辑</h2><label for="file-select">选择配置文件</label><select id="file-select"></select><div class="action-bar" style="margin-top:14px"><button class="btn" disabled id="file-save">预览并保存</button><button class="btn" id="file-reveal">显示凭据…</button><button class="btn" id="file-unlock" hidden>解锁认证文件…</button><button class="btn" id="file-restore">比较并恢复备份</button><span id="file-status" role="status"></span></div><div id="file-warning" class="warning" hidden>认证文件默认只读，可能包含 API Key、OAuth access / refresh token。修改可能造成登录失效；只有明确确认显示并解锁后才允许保存或恢复。</div><p class="muted" style="margin-bottom:10px">凭据占位符保持不变即可保留原值。需要更换凭据时可用新值替换。保存和恢复均先比较 diff；写入前保留 *.bak-cockpit 备份。</p><label for="file-editor">配置内容</label><textarea class="code" id="file-editor" spellcheck="false" autocomplete="off"></textarea><pre class="report" id="file-report"></pre></div>`;
-  $("file-select").onchange = () => loadFile();
+  files.innerHTML = `<div class="card"><h2>配置文件 · 安全编辑</h2><label for="file-select">选择配置文件</label><select id="file-select"></select><div class="action-bar" style="margin-top:14px"><button class="btn" disabled id="file-save">预览并保存</button><button class="btn" id="file-discard" disabled>放弃修改</button><button class="btn" id="file-reveal">显示凭据…</button><button class="btn" id="file-unlock" hidden>解锁认证文件…</button><button class="btn" id="file-restore">比较并恢复备份</button><span id="file-status" role="status"></span></div><div id="file-warning" class="warning" hidden>认证文件默认只读，可能包含 API Key、OAuth access / refresh token。修改可能造成登录失效；只有明确确认显示并解锁后才允许保存或恢复。</div><p class="muted" style="margin-bottom:10px">凭据占位符保持不变即可保留原值。需要更换凭据时可用新值替换。保存和恢复均先比较 diff；写入前保留 *.bak-cockpit 备份。</p><label for="file-editor">配置内容</label><textarea class="code" id="file-editor" spellcheck="false" autocomplete="off"></textarea><pre class="report" id="file-report"></pre></div>`;
+  $('file-discard').onclick = discardFile;
+  $('file-select').onchange = () => loadFile();
   $("file-save").onclick = () => previewFile(false); $("file-reveal").onclick = () => revealFile(false); $("file-unlock").onclick = () => revealFile(true); $("file-restore").onclick = () => previewFile(true);
   $("file-editor").oninput = updateEditor;
   $("skill-new-name").setAttribute("aria-label", "新 Skill 名称");

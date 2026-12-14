@@ -290,3 +290,6 @@ dialog input[type=number] { min-width:95px; max-width:210px; }
 #check-count { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .diff .added { background:#3fb95014; }
 .diff .removed { background:#f8514914; }
+dialog.draft-dialog { width:min(490px,94vw); }
+.draft-dialog p { margin:12px 0 18px; color:var(--fg2); }
+.discard-card { margin-left:8px; }
