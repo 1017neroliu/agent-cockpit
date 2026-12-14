@@ -28,6 +28,9 @@ test("JSON 和 TOML 默认掩码，编辑普通字段仍完整保留原凭据", 
   const safe = project(toml, "config.toml").content;
   assert.ok(!safe.includes("test-secret"));
   assert.equal(mergeMasked(safe.replace('"old"', '"new"'), toml, "config.toml"), toml.replace('"old"', '"new"'));
+  const modes = JSON.parse(project('{"auth_mode":"apikey","nested":{"auth_mode":"apikey"}}', "auth.json", true).content);
+  assert.equal(modes.auth_mode, "apikey"); assert.notEqual(modes.nested.auth_mode, "apikey");
+  assert.ok(!project('{"auth_mode":"unknown-value"}', "auth.json", true).content.includes("unknown-value"));
   const auth = project('{"tokens":{"access":"private","refresh":"refresh-value"},"account":"email@example.com"}', "auth.json", true).content;
   assert.ok(!auth.includes("private")); assert.ok(!auth.includes("refresh-value")); assert.ok(!auth.includes("email@example.com"));
 });
