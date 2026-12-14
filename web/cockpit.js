@@ -6,16 +6,17 @@ let routing = false;
 const originalApi = api;
 const originalRenderModels = renderModels;
 const originalRenderNotify = renderNotify;
-const originalRenderOverview = renderOverview;
 const originalShowView = showView;
 const originalLoadState = loadState;
 const originalTestNotify = testNotify;
 let recentNotices = [];
 try { recentNotices = JSON.parse(localStorage.getItem("cockpit-notices") || "[]"); } catch {}
 
+const skillName = s => s.name.trim().toLowerCase();
+const uniqueSkills = skills => new Set(skills.map(skillName)).size;
 const skillCounts = (skills) => `启用 ${skills.filter((s) => !s.disabled).length} · 禁用 ${skills.filter((s) => s.disabled).length}`;
 const formatTime = (value) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "暂无记录";
-const sourceName = (source) => ["shared", "共享"].includes(source) ? "共享" : source || "专属";
+const sourceName = (source) => ["shared", "共享"].includes(source) ? "共享" : "专属";
 
 function notifyUndo(token, message) {
   if (!token) return;
@@ -33,11 +34,61 @@ function notifyUndo(token, message) {
 }
 
 api = async function (url, options) {
-  const result = await originalApi(url, options);
+  let result;
+  if (options && /^\/api\/(notify\/(conf|mode)|agent\/[^/]+\/(auth|config|providers?|remove-models))$/.test(url)) {
+    const key=document.activeElement?.dataset.draftKey;
+    const draft=modelDrafts.get(key);
+    const post = (path,data) => originalApi(path,{method:'POST',body:JSON.stringify(data)});
+    const preview = await post('/api/changes/preview',{target:url,data:JSON.parse(options.body),view:document.querySelector('nav .active').dataset.view});
+    if (!preview.token || !await confirmChanges(preview.diff)) throw new DOMException(preview.token?'已取消保存':'无内容变化','AbortError');
+    result = await post('/api/changes/commit',{token:preview.token});
+    if(key && modelDrafts.get(key)===draft)modelDrafts.delete(key);
+    if(url==='/api/notify/mode'||(url==='/api/notify/conf'&&JSON.parse(options.body).conf))notifyDraft.clear();
+    updateDrafts();
+  } else result = await originalApi(url, options);
   if (result.undoToken || result.result?.undoToken) notifyUndo(result.undoToken || result.result.undoToken, "删除完成，可撤销恢复");
   return result;
 };
 
+function confirmChanges(diff, title='确认配置变更') {
+  return new Promise(resolve=>{
+    const dialog=document.createElement('dialog'); dialog.className='cockpit-dialog change-preview';
+    dialog.innerHTML=`<form method="dialog"><h2>${esc(title)}</h2><p class="muted">${title==='确认批量操作'?'逐条执行，已成功的操作不会随失败项回滚。':'只提交下列变更，写入前备份已有配置并记录审计。'}其他草稿不会一起保存。</p><pre class="diff"></pre><div class="row"><button class="btn" value="cancel" autofocus>取消</button><button class="btn primary" value="apply">确认保存</button></div></form>`;
+    dialog.querySelector('pre').textContent=diff;
+    dialog.onclose=()=>{ resolve(dialog.returnValue==='apply'); dialog.remove(); };
+    document.body.append(dialog); dialog.showModal();
+  });
+}
+window.addEventListener('unhandledrejection',event=>{
+  if(event.reason?.name==='AbortError'){event.preventDefault();toast(event.reason.message);}
+});
+// 草稿仅保留在当前标签页内存中。每张卡片只恢复用户实际修改的控件。
+const modelDrafts = new Map();
+const notifyDraft = new Map();
+const draftList = document.createElement('div');
+draftList.id = 'drafts';
+draftList.setAttribute('aria-live','polite');
+document.querySelector('header').append(draftList);
+function updateDrafts() {
+  draftList.replaceChildren();
+  const add = (label,view,id,agent) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = () => {
+      showView(view);
+      if (!$("view-"+view).classList.contains('active')) return;
+      if(agent){modelsAgent=agent;renderModels();syncRoute();}
+      const field=$(id);field?.scrollIntoView({block:'center'});field?.focus({preventScroll:true});
+    };
+    draftList.append(button);
+  };
+  if(uiState.notifyDirty)add('通知','notify','notify-save');
+  if(uiState.fileDirty)add('配置文件','files','file-editor');
+  for(const {agent,label,values} of modelDrafts.values())add(`${S.agents[agent].label} · ${label}`,'models',values[0][0],agent);
+  if(draftList.childElementCount)draftList.prepend(`未保存 ${draftList.childElementCount} 项`);
+}
+const scopes={overview:'总览只读。单价和预算单独保存到本机。',notify:'保存仅提交本页通知设置。快捷模式独立确认。',models:'每次仅保存当前卡片。切换默认、密钥轮换和删除均单独确认。',skills:'创建、启停、同步和删除独立执行，不会提交其他页面的草稿。',plugins:'批量操作逐条执行。MCP 配置单独预览保存。',files:'仅保存当前文件。回滚和导入需单独预览确认。'};
+for(const [view,scope] of Object.entries(scopes))$('view-'+view).insertAdjacentHTML('afterbegin',`<p class="scope muted">${scope}</p>`);
 function confirmDiscard(kind) {
   const dirty = kind === "notify" ? uiState.notifyDirty : uiState.fileDirty;
   return !dirty || confirm(`有未保存的${kind === "notify" ? "通知配置" : "文件修改"}，确定放弃这些修改？`);
@@ -46,11 +97,12 @@ function confirmDiscard(kind) {
 showView = function (name) {
   if (!document.querySelector(`nav button[data-view="${name}"]`)) name = "overview";
   const current = document.querySelector("nav button.active")?.dataset.view;
-  if (current === "notify" && name !== current && !confirmDiscard("notify")) return;
-  if (current === "files" && name !== current && !confirmDiscard("file")) return;
-  if (current === "notify" && name !== current && uiState.notifyDirty) { uiState.notifyDirty = false; renderNotify(); }
-  if (current === "files" && name !== current) uiState.fileDirty = false;
+  if(current==='files' && name!=='files' && fileSession && !fileSession.masked){
+    if(!confirmDiscard('file'))return;
+    fileSession=null;uiState.fileDirty=false;$('file-editor').value='';updateDrafts();
+  }
   originalShowView(name);
+  if (current !== name) window.scrollTo(0, 0);
   if (!routing) syncRoute(name);
   enhanceAccessibility();
 };
@@ -58,7 +110,7 @@ function syncRoute(view = document.querySelector("nav button.active")?.dataset.v
   const params = new URLSearchParams();
   if (view === "models") params.set("agent", modelsAgent);
   if (view === "skills") params.set("agent", skillsAgent);
-  if (view === "files" && currentFile) params.set("file", currentFile);
+  if (view === "files") { const requested = new URLSearchParams(location.hash.split("?")[1]).get("file"); if (currentFile || requested) params.set("file",routing && requested ? requested : currentFile || requested); }
   const next = `#${view}${params.size ? "?" + params : ""}`;
   if (location.hash !== next) history.replaceState(null, "", next);
 }
@@ -75,14 +127,13 @@ function applyRoute() {
   showView(view || "overview");
   renderModels(); renderSkills();
   routing = false;
-  syncRoute();
+  if(view!=="files")syncRoute();
 }
 window.addEventListener("hashchange", applyRoute);
-window.addEventListener("beforeunload", (event) => { if (uiState.notifyDirty || uiState.fileDirty) { event.preventDefault(); event.returnValue = ""; } });
+window.addEventListener("beforeunload", (event) => { if (uiState.notifyDirty || uiState.fileDirty || modelDrafts.size) { event.preventDefault(); event.returnValue = ""; } });
 
 loadState = async function () {
-  if (!confirmDiscard("notify") || !confirmDiscard("file")) return;
-  uiState.notifyDirty = uiState.fileDirty = false;
+
   await originalLoadState();
   enhanceAccessibility();
   syncRoute();
@@ -122,7 +173,7 @@ function enhanceAccessibility() {
     input.onchange = () => input.setAttribute("aria-checked", String(input.checked));
   });
   document.querySelectorAll(".view").forEach((view) => {
-    const buttons = [...view.querySelectorAll("button.primary")];
+    const buttons = [...view.querySelectorAll("button.primary:not([onclick^=save]):not([onclick^=add])")];
     buttons.slice(1).forEach((button) => button.classList.remove("primary"));
   });
   document.querySelectorAll(".ops button.danger").forEach((button) => {
@@ -150,19 +201,23 @@ renderSkills = function () {
     tabs.appendChild(button);
   }
   const skills = S.agents[skillsAgent].skills;
+  const names = new Map();
+  for (const s of skills) names.set(skillName(s), (names.get(skillName(s)) || 0) + 1);
+  const shared = skills.filter(s => sourceName(s.source) === '共享').length;
   const query = uiState.skillQuery.toLowerCase();
   const filtered = skills.filter((skill) => (!query || [skill.name, skill.id, skill.description, skill.fallbackTitle].some((value) => (value || "").toLowerCase().includes(query))) &&
     (!uiState.skillSource || sourceName(skill.source) === uiState.skillSource) && (!uiState.skillStatus || (skill.disabled ? "disabled" : "enabled") === uiState.skillStatus));
   const panel = $("skills-panel");
-  panel.innerHTML = `<div class="muted">${skillCounts(skills)} · 筛选结果 ${filtered.length} / ${skills.length}${skills.some((s) => sourceName(s.source) === "共享") ? " · 包含共享项，删除软链不删除目标" : ""}</div>
+  panel.innerHTML = `<div class="muted">当前 Agent 共 ${skills.length} 条 · 按名称去重 ${names.size} · 共享 ${shared} · 专属 ${skills.length - shared} · ${skillCounts(skills)} · 筛选结果 ${filtered.length} / ${skills.length}${skills.some((s) => sourceName(s.source) === "共享") ? " · 包含共享项，删除软链不删除目标" : ""}</div>
     <div class="filters"><label for="skill-search">搜索名称或描述<input id="skill-search" type="search" value="${esc(uiState.skillQuery)}" placeholder="输入关键词"></label>
-    <label for="skill-source">来源<select id="skill-source"><option value="">全部来源</option>${[...new Set(skills.map((s) => sourceName(s.source)))].map((source) => `<option ${source === uiState.skillSource ? "selected" : ""}>${esc(source)}</option>`).join("")}</select></label>
+    <label for="skill-source">来源<select id="skill-source"><option value="">全部来源</option>${["共享", "专属"].map((source) => `<option ${source === uiState.skillSource ? "selected" : ""}>${esc(source)}</option>`).join("")}</select></label>
     <label for="skill-status">状态<select id="skill-status"><option value="">全部状态</option><option value="enabled" ${uiState.skillStatus === "enabled" ? "selected" : ""}>启用</option><option value="disabled" ${uiState.skillStatus === "disabled" ? "selected" : ""}>禁用</option></select></label></div>
     <div class="table-scroll"><table><thead><tr><th>名称</th><th>来源</th><th>描述</th><th>操作</th></tr></thead><tbody></tbody></table></div>`;
   const tbody = panel.querySelector("tbody");
   for (const skill of filtered) {
     const tr = document.createElement("tr"), description = skill.description || skill.fallbackTitle || "暂无可用描述，请检查 SKILL.md 元数据";
-    tr.innerHTML = `<td class="mono">${esc(skill.name)} ${skill.disabled ? '<span class="badge off">禁用</span>' : ""}</td><td><span class="badge">${esc(sourceName(skill.source))}</span></td><td class="muted description" title="${esc(description)}">${esc(description)}</td><td><div class="ops"></div></td>`;
+    tr.dataset.id=skill.id;
+    tr.innerHTML = `<td class="mono">${esc(skill.name)} ${skill.comparison ? '<span class="badge attention">' + esc(skill.comparison||'同名') + '</span>' : ""} ${skill.disabled ? '<span class="badge off">禁用</span>' : ""}</td><td><span class="badge">${esc(sourceName(skill.source))}</span></td><td class="muted description" title="${esc(description)}">${esc(description)}</td><td><div class="ops"></div></td>`;
     const ops = tr.querySelector(".ops");
     const toggle = document.createElement("button"); toggle.className = "btn small"; toggle.textContent = skill.disabled ? "启用" : "停用";
     toggle.onclick = () => skillAction(skill.disabled ? "enable" : "disable", skill.id, skillsAgent, skill.source);
@@ -171,6 +226,7 @@ renderSkills = function () {
     ops.append(toggle, remove); tbody.appendChild(tr);
   }
   if (!filtered.length) tbody.innerHTML = '<tr><td colspan="4" class="empty">没有匹配的 Skills</td></tr>';
+  skillTools(panel,filtered);
   const search = $("skill-search");
   search.oninput = () => { const position = search.selectionStart; uiState.skillQuery = search.value; renderSkills(); $("skill-search").focus(); try { $("skill-search").setSelectionRange(position, position); } catch {} };
   $("skill-source").onchange = (event) => { uiState.skillSource = event.target.value; renderSkills(); };
@@ -179,12 +235,117 @@ renderSkills = function () {
 };
 skillAction = async function (action, name, agent = skillsAgent, source) {
   const label = S.agents[agent].label;
-  if (action === "delete" && !confirm(`删除 ${label} 的 Skill「${name}」？\n来源：${sourceName(source)}。条目将移入恢复区，完成后可以撤销。软链只移走链接，不删除目标。`)) return;
+  if (action === "delete" && !confirm(`删除 ${label} 的 Skill「${name}」？\n来源：${sourceName(source)}。条目将移入恢复区，完成后可以撤销。软链只移走链接，不删除目标。此操作独立执行，不会提交其他草稿。`)) return;
   try {
     await api(`/api/skills/${agent}`, { method: "POST", body: JSON.stringify({ action, name, source }) });
     await loadState(); toast(`${action === "delete" ? "已删除" : action === "enable" ? "已启用" : "已停用"} ${name}`);
   } catch (error) { toast(error.message, true); }
 };
+
+function passwordHint(configured) {
+  return configured ? '••••••••　留空＝不修改' : '未配置，请输入密钥';
+}
+function requestProviderKey(provider) {
+  return new Promise(resolve => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'cockpit-dialog key-dialog';
+    dialog.innerHTML = `<form method="dialog"><h2>更新 API Key · ${esc(provider.id)}</h2>
+      <label>密钥<input type="password" autocomplete="new-password" placeholder="${passwordHint(provider.apiKeySet)}"></label>
+      <p class="muted">留空不修改。输入 none 可清除已有密钥。</p>
+      <div class="row"><button class="btn primary" value="save" disabled>保存</button><button class="btn" value="cancel">取消</button></div></form>`;
+    const input = dialog.querySelector('input');
+    input.oninput = () => { dialog.querySelector('button').disabled = !input.value.trim() || (!provider.apiKeySet && input.value.trim() === 'none'); };
+    dialog.onclose = () => {
+      resolve(dialog.returnValue === 'save' ? input.value.trim() || null : null);
+      input.value = ''; dialog.remove();
+    };
+    document.body.append(dialog); dialog.showModal();
+  });
+}
+
+// 比较当前控件与加载时的值，恢复原值后取消高亮。
+function trackChanges(root, button, changed) {
+  const agent=modelsAgent;
+  const key=button.dataset.draftKey;
+  const draft=modelDrafts.get(key);
+  const fields = [...root.querySelectorAll('input,select')];
+  const value = el => el.type === 'checkbox' ? el.checked : el.value.trim();
+  const initial = fields.map(value);
+  const fieldKey=el=>el.dataset.chan||el.dataset.agenttoggle||el.id;
+  if(root.id==='view-notify')for(const el of fields){
+    const k=fieldKey(el);
+    if(notifyDraft.has(k))el[el.type==='checkbox'?'checked':'value']=notifyDraft.get(k);
+  }
+  if(draft)for(const [id,v] of draft.values){
+    const el=$(id);if(!el)continue;
+    if(el.tagName==='SELECT'&&![...el.options].some(o=>o.value===v))el.add(new Option(v,v));
+    el.value=v;
+    if(id.endsWith('-provider'))el.onchange?.();
+  }
+  const check = () => {
+    const values=fields.filter((el,i)=>value(el)!==initial[i]).map(el=>[el.id,el.value]);
+    const dirty=values.length>0;
+    if(root.id==='view-notify'){
+      notifyDraft.clear();
+      fields.forEach((el,i)=>{if(value(el)!==initial[i])notifyDraft.set(fieldKey(el),value(el));});
+    }
+    if(key){
+      if(dirty)modelDrafts.set(key,{agent,label:button.textContent.trim(),values});
+      else modelDrafts.delete(key);
+      updateDrafts();
+    }
+    button.disabled = !dirty;
+    button.classList.toggle('primary', dirty);
+    changed?.(dirty);
+  };
+  root.oninput = root.onchange = check;
+  check();
+}
+function setupModelForms(agent) {
+  const panel = $('models-panel');
+  for (const field of panel.querySelectorAll('input[id*="-np"]')) {
+    field.value = '';
+    field.autocomplete = field.type === 'password' ? 'new-password' : 'off';
+    if (field.type === 'password') field.placeholder = '输入新密钥';
+  }
+  for (const [id,configured] of [['c-cc-authtoken',agent.settings.envAnthropicAuthTokenSet],['c-cc-apikey',agent.settings.envAnthropicApiKeySet],['c-cx-apikey',agent.auth?.apiKeySet]]) {
+    const input = $(id);
+    if (!input) continue;
+    input.placeholder = passwordHint(configured);
+    if (configured) input.insertAdjacentHTML('afterend','<span class="muted">留空＝不修改，输入 none 清除。</span>');
+  }
+  for (const button of panel.querySelectorAll('button[onclick^="save"],button[onclick^="add"]')) {
+    if (button.getAttribute('onclick').startsWith('save')) button.insertAdjacentHTML('afterbegin',icon('save'));
+    button.dataset.draftKey=modelsAgent+button.getAttribute('onclick');
+    trackChanges(button.closest('.card'),button);
+  }
+  const counts = Object.values(S.agents).map(a => `${a.label} ${a.providers.length}`).join(' ＋ ');
+  const table = panel.querySelector('.table-scroll');
+  table.insertAdjacentHTML('beforebegin',`<p class="provider-count muted">自定义 Provider（按 Agent 分别计数）　${esc(counts)}</p>`);
+  table.querySelector('th:last-child').textContent = '操作';
+  for (const row of table.querySelectorAll('tbody tr')) {
+    const ops = row.querySelector('.ops');
+    if (!ops) continue;
+    for (const cell of row.querySelectorAll('td:not(:last-child)')) {
+      if (!cell.title) cell.title = cell.firstChild?.textContent.trim() || cell.textContent.trim();
+      cell.dataset.field = table.querySelector('thead tr').cells[cell.cellIndex].textContent;
+    }
+    const menu = ops.querySelector('details .menu');
+    const [,use,...extra] = ops.querySelectorAll(':scope > button');
+    if (menu) menu.prepend(...extra);
+    if (row.querySelector('.badge.on')) { use.disabled = true; use.textContent = '当前默认'; }
+  }
+}
+function updateEditor() {
+  const editor = $('file-editor');
+  uiState.fileDirty = !!fileSession && editor.value !== fileSession.content.replace(/\r\n?/g,'\n');
+  updateDrafts();
+  $('file-save').disabled = editor.readOnly || !uiState.fileDirty;
+  $('file-save').classList.toggle('primary',!$('file-save').disabled);
+  paintEditor();
+  editor.rows = Math.min(28,Math.max(6,editor.value.split('\n').length + 1));
+  $('file-status').textContent = uiState.fileDirty ? '有未保存修改，保存前将比较差异。' : `${fileSession?.masked ? '敏感字段已掩码' : '正在显示明文凭据'} · ${editor.readOnly ? '只读' : '可编辑'}`;
+}
 
 renderModels = function () {
   originalRenderModels();
@@ -224,36 +385,41 @@ renderModels = function () {
     const p = a.providers[i];
     if (!p) return;
     const isDefault = modelsAgent === "pi" ? a.settings.defaultProvider === p.id : modelsAgent === "codex" ? a.settings.modelProvider === p.id :
-      a.settings.envAnthropicBaseUrl.replace(/\/v1\/?$/, "").replace(/\/$/, "") === p.baseUrl.replace(/\/v1\/?$/, "").replace(/\/$/, "") && (!p.model || p.model === a.settings.model);
+      !!p.baseUrl && a.settings.envAnthropicBaseUrl.replace(/\/v1\/?$/, "").replace(/\/$/, "") === p.baseUrl.replace(/\/v1\/?$/, "").replace(/\/$/, "") && (!p.model || p.model === a.settings.model);
     if (isDefault) tr.cells[0].insertAdjacentHTML("beforeend", ' <span class="badge on">默认</span>');
   });
-  document.querySelectorAll('#models-panel input[id*="-np"]').forEach((input) => { input.value = ""; input.autocomplete = "off"; });
   enhanceAccessibility();
+  setupModelForms(a);
 };
 
 renderNotify = function () {
+
   originalRenderNotify();
   uiState.notifyDirty = false;
   const c = S.notify.conf;
   for (const mode of ["present", "away"]) {
     const button = $("mode-" + mode); button.classList.remove("primary"); button.classList.toggle("selected", (c.presence || "present") === mode); button.setAttribute("aria-pressed", String((c.presence || "present") === mode));
   }
-  const keys = CHANNELS.map((c) => c.key);
+  // 与 notify.sh 的 do_mode 一致，不把独立的终端和 WLED 通道计入快捷模式。
+  const keys = ["local_sound", "desktop_popup", "bark"];
   document.querySelectorAll('#view-notify button[onclick^="setMode"]').forEach((button) => {
     const mode = button.getAttribute("onclick").match(/setMode\('([^']+)'/)[1];
     if (["present", "away"].includes(mode)) return;
-    const active = mode === "all" ? keys.every((key) => c[key] === "yes") : mode === "off" ? keys.every((key) => c[key] !== "yes") : mode === "phone" ? c.bark === "yes" && keys.filter((k) => k !== "bark").every((k) => c[k] !== "yes") : c.bark !== "yes" && c.wled !== "yes" && ["local_sound", "desktop_popup", "terminal"].every((key) => c[key] === "yes");
+    const active = c.auto_mode === "yes" ? mode === "auto" : mode === "auto" ? false : mode === "all" ? keys.every((key) => c[key] === "yes") : mode === "off" ? keys.every((key) => c[key] !== "yes") : mode === "phone" ? c.bark === "yes" && keys.filter((k) => k !== "bark").every((k) => c[k] !== "yes") : c.bark !== "yes" && ["local_sound", "desktop_popup"].every((key) => c[key] === "yes");
     button.classList.toggle("selected", active); button.setAttribute("aria-pressed", String(active));
   });
   const bark = $("f-bark_key");
-  if (bark) { bark.value = ""; bark.placeholder = c.bark_key ? "已配置，留空保留" : "未配置"; }
-  $("notify-unsaved").textContent = "配置已同步";
+  if (bark) { bark.value = ""; bark.placeholder = passwordHint(c.bark_key); }
+  trackChanges($('view-notify'), $('notify-save'), dirty => {
+    uiState.notifyDirty = dirty;updateDrafts();
+    $('notify-unsaved').textContent = dirty ? '有未保存修改' : '配置已同步';
+  });
   enhanceAccessibility();
 };
 const originalSaveNotify = saveNotify;
-saveNotify = async function () { uiState.notifyDirty = false; try { await originalSaveNotify(); } catch (error) { uiState.notifyDirty = true; toast(error.message, true); } };
+saveNotify = async function () { try { await originalSaveNotify(); } catch (error) { uiState.notifyDirty = true; toast(error.message, true); } };
 const originalSetMode = setMode;
-setMode = async function (mode) { if (!confirmDiscard("notify")) return; uiState.notifyDirty = false; await originalSetMode(mode); };
+setMode = async function (mode) { if (!confirmDiscard("notify")) return; await originalSetMode(mode); };
 
 function issuesForOverview() {
   const issues = [];
@@ -267,45 +433,109 @@ function issuesForOverview() {
   }
   return issues;
 }
-renderOverview = function () {
-  originalRenderOverview();
+const symbols = {
+  save: 'M4 3h12l5 5v13H3V3z M8 3v6h8V3 M7 21v-8h10v8',
+  desktop: 'M2 4h20v13H2z M12 17v4 M8 21h8',
+  phone: 'M6 2h12v20H6z M11 18h2',
+  away: 'M10 3H4v18h6 M8 12h13 M16 7l5 5-5 5',
+
+  overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  notify: 'M5 10a7 7 0 0 1 14 0q0 5 2 7H3q2-2 2-7 M10 20q2 3 4 0',
+  mute: 'M3 3l18 18 M9 4a7 7 0 0 1 10 6v3 M5 7v3q0 5-2 7h14 M10 20q2 3 4 0',
+  models: 'M12 2 3 7v10l9 5 9-5V7z M3 7l9 5 9-5 M12 12v10',
+  skills: 'M10 4q1 9 8 9-7 1-8 9-1-8-8-9 7 0 8-9z M19 2v6 M16 5h6',
+  plugins: 'M4 4h6a3 3 0 1 1 5 0h5v6a3 3 0 1 0 0 6v4h-6a3 3 0 1 0-6 0H4v-6a3 3 0 1 1 0-6z',
+  files: 'M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h5',
+  refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6 M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
+  arrow: 'M5 12h14 M13 6l6 6-6 6', right: 'M9 6l6 6-6 6',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2',
+  test: 'M2 10v4 M6 6v12 M10 2v20 M14 7v10 M18 5v14 M22 10v4',
+  check: 'M12 2 3 6v5q0 7 9 11 9-4 9-11V6z M8 12l3 3 5-6',
+  alert: 'M12 3 2 20h20z M12 9v4 M12 16v.2',
+  codex: 'M7 7 2 12l5 5 M17 7l5 5-5 5 M14 4l-4 16',
+  pi: 'M3 7q0-2 3-2h15 M9 5q0 12-4 15 M16 5v12q0 5 5 2',
+  'claude-code': Array.from({length: 12}, (_, i) => `M12 12l${10*Math.cos(i*Math.PI/6)} ${10*Math.sin(i*Math.PI/6)}`).join(' '),
+};
+function icon(name) {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${symbols[name]}"/></svg>`;
+}
+
+// 等高线插画只绘制一次，不表示监控数据。
+function mountDashboard() {
+  document.querySelectorAll('nav button').forEach(b => b.insertAdjacentHTML('afterbegin', icon(b.dataset.view)));
+  document.querySelector('.refresh').innerHTML = icon('refresh');
+  $('test-all').insertAdjacentHTML('afterbegin', icon('test'));
+  $('open-notify').insertAdjacentHTML('beforeend', icon('arrow'));
+  const lines = [];
+  for (let i = 0; i < 48; i++) {
+    const y = i * 4;
+    lines.push(`<path d="M0 ${160+y} C120 ${110+y} 180 ${240-y/3} 305 ${130+y*.85} S455 ${15+y*1.3} 580 ${90+y*.65} S740 ${-30+y*1.65} 880 ${35+y}"/>`);
+  }
+  const modeIcons = ['desktop','away','clock','phone','desktop','notify','mute'];
+  document.querySelectorAll('#view-notify button[onclick^="setMode"],#view-notify button[title*="自动模式"]').forEach((b,i) => b.insertAdjacentHTML('afterbegin',icon(modeIcons[i])));
+  $('terrain').innerHTML = `<svg viewBox="0 0 880 220" preserveAspectRatio="none" width="100%" height="100%" fill="none">
+    <defs><linearGradient id="ridge"><stop stop-color="#37ceba" stop-opacity="0"/><stop offset=".52" stop-color="#45e6ce"/><stop offset="1" stop-color="#61acff"/></linearGradient></defs>
+    <g stroke="url(#ridge)" stroke-width=".85" opacity=".68">${lines.join('')}</g></svg>`;
+}
+
+function agentCard(id) {
+  const a = S.agents[id];
+  const model = id === 'pi' ? a.settings.defaultModel : a.settings.model;
+  const provider = id === 'pi' ? a.settings.defaultProvider : id === 'codex' ? a.settings.modelProvider : 'Anthropic';
+  const on = !S.notify.enabledAgents.length || S.notify.enabledAgents.includes(id);
+  return `<article class="card agent-card ${id}">
+    <div class="agent-name"><span class="agent-icon">${icon(id)}</span><h3>${esc(a.label)}</h3>
+      <span class="status ${a.detected ? 'ok' : ''}">${a.detected ? '已检测' : '未检测'}</span></div>
+    <dl>
+      <dt>当前模型</dt><dd><button class="model-link" onclick="modelsAgent='${id}';renderModels();showView('models')">${esc(model || '未设置')}${icon('right')}</button></dd>
+      <dt>Provider</dt><dd>${esc(provider || '—')}</dd>
+      <dt>Skills</dt><dd><button class="skill-link" onclick="skillsAgent='${id}';renderSkills();showView('skills')">去重 ${uniqueSkills(a.skills)} · 启用 ${a.skills.filter(s => !s.disabled).length} 条</button></dd>
+      <dt>通知</dt><dd class="${on ? 'ok' : 'muted'}">${icon(on ? 'notify' : 'mute')}${on ? '已启用' : '已静音'}</dd>
+    </dl>
+    <div class="agent-actions">${a.detected ? `<button class="btn" onclick="toggleAgentNotify('${id}',${!on})">${icon(on ? 'mute' : 'notify')}${on ? '静音' : '取消静音'}</button>
+      <button class="btn" onclick="testNotify('${id}')">${icon('test')}测试通知</button>` : `<button class="btn" onclick="modelsAgent='${id}';renderModels();showView('models')">查看配置</button>`}</div>
+  </article>`;
+}
+
+function renderOverview() {
   const issues = issuesForOverview();
-  let summary = $("overview-summary");
-  if (!summary) { summary = document.createElement("div"); summary.id = "overview-summary"; $("overview-cards").before(summary); }
-  const pending = S.agents.pi.packages.filter((p) => !p.installed).length;
-  summary.innerHTML = `<div class="summary-strip"><button class="summary-item alert" id="summary-issues"><span>需要关注</span><strong>${issues.length}</strong><span>配置与插件异常 · 点击查看</span></button><button class="summary-item" id="summary-pending"><span>待处理包</span><strong>${pending}</strong><span>配置中存在但尚未找到</span></button><div class="summary-item"><span>最近通知（本浏览器测试记录）</span><strong style="font-size:15px;margin:10px 0">${recentNotices.length ? esc(recentNotices[0].label) : "暂无测试记录"}</strong><span>${recentNotices.length ? esc(formatTime(recentNotices[0].time)) : "发送一次测试通知后记录"}</span></div></div><div class="issues" id="overview-issues"></div>`;
-  const list = $("overview-issues");
-  issues.forEach((issue) => {
-    const button = document.createElement("button"); button.className = "issue-link"; button.textContent = "⚠ " + issue.text + " →";
+  const agents = Object.values(S.agents);
+  const pending = S.agents.pi.packages.filter(p => !p.installed).length;
+  $('updated').innerHTML = `${icon('clock')}静态检查 ${esc(formatTime(S.updatedAt))}`;
+  const resources = pluginRecords();
+  $('resource-counts').innerHTML = `<button onclick="showView('skills')">${icon('skills')}Skills（跨 Agent 按名称去重）<strong>${uniqueSkills(agents.flatMap(a => a.skills))}</strong></button>
+    <button onclick="showView('plugins')">${icon('plugins')}插件与包（含未安装）<strong>${resources.length}</strong></button>`;
+  $('overview-summary').innerHTML = `
+    <div><span>已检测 Agent</span><strong>${agents.filter(a => a.detected).length}<small> / ${agents.length}</small></strong></div>
+    <button onclick="showView('models')"><span>自定义 Provider（三家合计）</span><strong>${agents.reduce((sum,a) => sum + a.providers.length, 0)}</strong></button>
+    <button onclick="showView('notify')"><span>已启用通道</span><strong>${CHANNELS.filter(c => S.notify.conf[c.key] === 'yes').length}<small> / ${CHANNELS.length}</small></strong></button>
+    <button id="summary-issues" class="${issues.length ? 'attention' : ''}"><span>静态检查待关注</span><strong>${issues.length}</strong></button>`;
+  $('overview-cards').innerHTML = ['claude-code','pi','codex'].map(agentCard).join('');
+  $('summary-pending').innerHTML = `待处理包 ${pending}${icon('arrow')}`;
+  const list = $('overview-issues');
+  list.replaceChildren();
+  for (const issue of issues) {
+    const button = document.createElement('button');
+    button.className = 'issue-link';
+    button.innerHTML = `${icon('alert')}<span>${esc(issue.text)}</span>${icon('right')}`;
     button.onclick = () => { if (issue.agent) { modelsAgent = issue.agent; renderModels(); } showView(issue.view); };
     list.appendChild(button);
-  });
-  if (!issues.length) list.textContent = "当前已检查的配置项目没有异常";
-  $("summary-issues").onclick = () => list.scrollIntoView({ behavior: "smooth", block: "center" });
-  $("summary-pending").onclick = () => showView("plugins");
-  [...$("overview-cards").children].forEach((card, i) => {
-    const agent = S.agents[["claude-code", "pi", "codex"][i]];
-    const values = [...card.querySelectorAll(".kv > div")];
-    const key = values.findIndex((el) => el.textContent === "Skills");
-    if (key >= 0) values[key + 1].textContent = skillCounts(agent.skills || []);
-    card.insertAdjacentHTML("beforeend", `<div class="muted" style="margin-top:12px">配置检查时间：${esc(formatTime(S.updatedAt))}</div>`);
-    const badge = card.querySelector(".badge.detected"); if (badge) badge.textContent = "已发现配置";
-  });
-  let history = $("recent-notices");
-  if (!history) { history = document.createElement("div"); history.id = "recent-notices"; $("view-overview").appendChild(history); }
-  history.innerHTML = `<h3>最近通知测试</h3>${recentNotices.slice(0, 5).map((entry) => `<div class="row muted">${esc(formatTime(entry.time))} · ${esc(entry.label)}</div>`).join("") || '<div class="muted">这里只记录本浏览器发起的测试，不代表所有 Agent 的通知历史。</div>'}`;
-};
+  }
+  if (!issues.length) list.innerHTML = `<div class="summary-empty">${icon('check')}静态配置未发现异常，连接与登录状态请查看全检结果。</div>`;
+  $('summary-issues').onclick = () => list.scrollIntoView({ block: 'center' });
+  $('recent-notices').innerHTML = recentNotices.slice(0, 5).map(entry => `<div class="notice-entry">${esc(entry.label)}<time>${esc(formatTime(entry.time))}</time></div>`).join('') || `<div class="summary-empty">${icon('clock')}本浏览器暂无测试记录</div>`;
+}
 testNotify = async function (agent) {
-  let label = `${agent || "全部 Agent"} · 测试已发起`;
-  await originalTestNotify(agent);
-  const report = $(agent ? "notify-report" : "overview-report");
-  if (report) { label = `${agent || "全部 Agent"} · ${report.textContent.includes("失败") ? "测试失败" : "测试完成"}`; report.classList.add("show"); }
+  const result = await originalTestNotify(agent);
+  const label = `${S.agents[agent]?.label || "全部 Agent"} · ${result ? "测试完成" : "测试失败"}`;
   recentNotices.unshift({ time: new Date().toISOString(), label }); recentNotices = recentNotices.slice(0, 20);
   try { localStorage.setItem("cockpit-notices", JSON.stringify(recentNotices)); } catch {}
   renderOverview();
-  if (report) report.classList.add("show");
 };
 
+function pluginRecords() {
+  return Object.values(S.agents).flatMap(agent => (agent.packages || agent.plugins || []).map(item => ({...item, source:agent.label})));
+}
 function pluginTable(items, fields) {
   if (!items.length) return '<div class="empty">没有匹配的结果</div>';
   return `<div class="table-scroll"><table><thead><tr>${fields.map(([label]) => `<th>${esc(label)}</th>`).join("")}</tr></thead><tbody>${items.map((item) => `<tr>${fields.map(([, read]) => `<td class="description" title="${esc(read(item) || "")}">${esc(read(item) || "—")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
@@ -313,16 +543,18 @@ function pluginTable(items, fields) {
 renderPlugins = function () {
   const query = uiState.pluginQuery.toLowerCase();
   const matches = (item) => !query || Object.values(item).some((value) => typeof value === "string" && value.toLowerCase().includes(query));
-  const pi = S.agents.pi, cc = S.agents["claude-code"], cx = S.agents.codex;
-  const all = [...pi.packages.map((p) => ({ ...p, source: "Pi" })), ...cc.plugins.map((p) => ({ ...p, source: "Claude Code" })), ...(cx.plugins || []).map((p) => ({ ...p, source: "Codex" }))];
+  const pi = S.agents.pi, cx = S.agents.codex;
+  const all = pluginRecords();
   const inSource = (p) => !uiState.pluginSource || p.source === uiState.pluginSource;
   const installed = all.filter((p) => p.installed !== false && (!p.status || p.status === "installed")).filter(inSource).filter(matches);
   const missing = all.filter((p) => p.installed === false || (p.status && p.status !== "installed")).filter(inSource).filter(matches);
   const fields = [["来源", (p) => p.source], ["名称", (p) => p.spec || p.name || p.plugin], ["状态", (p) => p.installed === false ? "未找到" : p.status || "已安装"], ["版本", (p) => p.version], ["描述 / 来源", (p) => p.desc || p.repo || p.path]];
-  $("plugins-panel").innerHTML = `<div class="card"><h2>插件与扩展</h2><div class="filters"><label for="plugin-search">搜索名称、描述或来源<input type="search" id="plugin-search" value="${esc(uiState.pluginQuery)}"></label><label for="plugin-source">来源<select id="plugin-source"><option value="">全部来源</option>${["Pi", "Claude Code", "Codex"].map((source) => `<option ${uiState.pluginSource === source ? "selected" : ""}>${source}</option>`).join("")}</select></label><label for="plugin-status">状态<select id="plugin-status"><option value="">全部状态</option><option value="installed" ${uiState.pluginStatus === "installed" ? "selected" : ""}>已安装</option><option value="missing" ${uiState.pluginStatus === "missing" ? "selected" : ""}>未安装 / 未找到</option></select></label></div><p class="muted">筛选结果 ${uiState.pluginStatus === "installed" ? installed.length : uiState.pluginStatus === "missing" ? missing.length : installed.length + missing.length} / ${all.length} · 已安装 ${installed.length} · 未安装 / 未找到 ${missing.length}</p><div id="plugin-installed">${uiState.pluginStatus === "missing" ? "" : pluginTable(installed, fields)}</div>${uiState.pluginStatus === "installed" ? "" : `<details class="uninstalled" ${uiState.pluginStatus === "missing" ? "open" : ""}><summary>未安装 / 未找到（${missing.length}）· 展开查看</summary>${pluginTable(missing, fields)}</details>`}<div class="muted">安装与移除：Pi 使用 pi install/remove；Claude Code 使用 /plugin；Codex 使用 codex plugin add/remove。</div></div>
+  $("plugins-panel").innerHTML = `<div class="card"><h2>插件与扩展</h2><div class="filters"><label for="plugin-search">搜索名称、描述或来源<input type="search" id="plugin-search" placeholder="输入关键词" value="${esc(uiState.pluginQuery)}"></label><label for="plugin-source">来源<select id="plugin-source"><option value="">全部来源</option>${["Pi", "Claude Code", "Codex"].map((source) => `<option ${uiState.pluginSource === source ? "selected" : ""}>${source}</option>`).join("")}</select></label><label for="plugin-status">状态<select id="plugin-status"><option value="">全部状态</option><option value="installed" ${uiState.pluginStatus === "installed" ? "selected" : ""}>已安装</option><option value="missing" ${uiState.pluginStatus === "missing" ? "selected" : ""}>未安装 / 未找到</option></select></label></div><p class="muted">筛选结果 ${uiState.pluginStatus === "installed" ? installed.length : uiState.pluginStatus === "missing" ? missing.length : installed.length + missing.length} / ${all.length} · 已安装 ${installed.length} · 未安装 / 未找到 ${missing.length}</p><div id="plugin-installed">${uiState.pluginStatus === "missing" ? "" : pluginTable(installed, fields)}</div>${uiState.pluginStatus === "installed" ? "" : `<details class="uninstalled" ${uiState.pluginStatus === "missing" ? "open" : ""}><summary>未安装 / 未找到（${missing.length}）· 展开查看</summary>${pluginTable(missing, fields)}</details>`}<div class="muted">勾选条目进行批量操作，安装新插件请使用下方插件管理。</div></div>
     <div class="card"><h2>Pi 扩展 · ${pi.extensions.filter(matches).length} / ${pi.extensions.length}</h2><div id="extension-list"></div><p class="muted">删除可撤销；运行中的会话执行 /reload 后生效。</p></div>
     <div class="card"><h2>Codex Skills</h2><p class="muted">${skillCounts(cx.skills)} · 在 Skills 页统一筛选与管理</p><button class="btn" id="open-codex-skills">管理 Codex Skills →</button></div>
-    <div class="card"><h2>Codex MCP servers</h2><div>${(cx.mcp || []).map((line) => `<div class="mono">${esc(line)}</div>`).join("") || '<div class="empty">暂无 MCP server</div>'}</div><div class="form-row"><div class="field"><label for="cx-mcp-name">名称</label><input id="cx-mcp-name" placeholder="my-tool"></div><div class="field"><label for="cx-mcp-cmd">启动命令</label><input id="cx-mcp-cmd" placeholder="npx -y some-mcp-server"></div></div><div class="ops"><button class="btn primary" onclick="addCodexMcp()">添加 MCP server</button><button class="btn danger" onclick="delCodexMcp()">移除 MCP server…</button></div></div>`;
+    <div class="card" id="mcp-panel"></div>`;
+  pluginTools($('plugins-panel'),[...(uiState.pluginStatus==='missing'?[]:installed),...(uiState.pluginStatus==='installed'?[]:missing)]);
+  $("extension-list").parentElement.hidden = !pi.extensions.some(matches) || !!uiState.pluginSource && uiState.pluginSource !== "Pi";
   for (const ext of pi.extensions.filter(matches)) {
     const row = document.createElement("div"); row.className = "row"; row.style.margin = "10px 0";
     const desc = document.createElement("span"); desc.className = "description"; desc.textContent = ext.name + " · " + ext.desc; desc.title = ext.desc;
@@ -344,7 +576,7 @@ initFiles = async function () {
     select.replaceChildren(...result.files.map((file) => new Option(file.label, file.path)));
     const requested = new URLSearchParams(location.hash.split("?")[1]).get("file");
     select.value = result.files.some((f) => f.path === requested) ? requested : result.files.some((f) => f.path === previous) ? previous : result.files[0]?.path || "";
-    if (select.value) await loadFile();
+    if (select.value && !(uiState.fileDirty && select.value===currentFile)) await loadFile();
   } catch (error) { toast(error.message, true); }
 };
 loadFile = async function (options = {}) {
@@ -355,13 +587,13 @@ loadFile = async function (options = {}) {
     currentFile = path; fileSession = { ...result, path };
     $("file-editor").value = result.content; $("file-editor").readOnly = result.readOnly;
     $("file-warning").hidden = !result.auth;
-    $("file-status").textContent = `${result.masked ? "敏感字段已掩码" : "正在显示明文凭据"} · ${result.readOnly ? "只读" : "可编辑"}`;
     $("file-reveal").textContent = result.masked ? "显示凭据…" : "隐藏凭据";
     $("file-unlock").hidden = !result.auth || !result.readOnly;
-    $("file-save").disabled = result.readOnly;
     $("file-restore").disabled = !result.backup || result.readOnly;
     $("file-report").classList.remove("show");
-    uiState.fileDirty = false; syncRoute("files");
+    $('file-meta').textContent = `${path} · ${formatTime(result.modified)} · ${result.size} 字节 · ${result.permissions}`;
+    updateEditor(); if($("view-files").classList.contains("active"))syncRoute("files");
+    $("file-select").classList.add('located');setTimeout(()=>$("file-select").classList.remove('located'),1800);
   } catch (error) { $("file-select").value = currentFile; toast(error.message, true); }
 };
 async function revealFile(unlock = false) {
@@ -376,7 +608,7 @@ async function previewFile(restore = false) {
     const result = await api(`/api/files/${restore ? "restore-preview" : "preview"}`, { method: "POST", body: JSON.stringify({ path: currentFile, revision: fileSession.revision, content: $("file-editor").value, masked: fileSession.masked, accessToken: fileSession.accessToken }) });
     const dialog = document.createElement("dialog"); dialog.className = "cockpit-dialog";
     const title = document.createElement("h2"); title.textContent = restore ? "比较备份 · 确认恢复" : "保存前比较变更";
-    const info = document.createElement("p"); info.className = "muted"; info.textContent = "− 当前内容；+ 写入后的内容。敏感值以凭据占位符显示。确认写入前会备份当前文件。";
+    const info = document.createElement("p"); info.className = "muted"; info.textContent = "− 当前内容；+ 写入后的内容。敏感值以凭据占位符显示。仅备份并写入当前文件，其他草稿不会一起提交。";
     const diff = document.createElement("pre"); diff.className = "diff";
     result.diff.split("\n").forEach((line) => { const span = document.createElement("div"); span.textContent = line; span.className = line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : ""; diff.appendChild(span); });
     const ops = document.createElement("div"); ops.className = "row";
@@ -395,21 +627,19 @@ saveFile = () => previewFile(false);
 function mountControls() {
   const notify = $("view-notify");
   const bar = document.createElement("div"); bar.className = "action-bar";
-  bar.innerHTML = '<button class="btn primary" onclick="saveNotify()">保存通知配置</button><span id="notify-unsaved" role="status">配置已同步</span>';
+  bar.innerHTML = '<button id="notify-save" class="btn" disabled onclick="saveNotify()">' + icon("save") + '保存通知配置</button><span id="notify-unsaved" role="status">配置已同步</span>';
   notify.prepend(bar);
   const bottom = [...notify.children].reverse().find((el) => el.classList.contains("row")); if (bottom) bottom.remove();
   const warning = document.createElement("div"); warning.className = "warning"; warning.setAttribute("role", "note"); warning.textContent = "隐私提醒：离开模式会将当前对话最后 10 行输出随通知发送到已启用通道，手机推送内容可能包含密钥、内部地址或业务数据。启用前请确认接收端与输出内容。";
   bar.after(warning);
-  notify.addEventListener("input", () => { uiState.notifyDirty = true; $("notify-unsaved").textContent = "有未保存修改"; });
-  notify.addEventListener("change", (event) => { if (event.target.matches("input,select")) { uiState.notifyDirty = true; $("notify-unsaved").textContent = "有未保存修改"; } });
   const files = $("view-files");
-  files.innerHTML = `<div class="card"><h2>配置文件 · 安全编辑</h2><label for="file-select">选择配置文件</label><select id="file-select"></select><div class="action-bar" style="margin-top:14px"><button class="btn primary" id="file-save">预览并保存</button><button class="btn" id="file-reveal">显示凭据…</button><button class="btn" id="file-unlock" hidden>解锁认证文件…</button><button class="btn" id="file-restore">比较并恢复备份</button><span id="file-status" role="status"></span></div><div id="file-warning" class="warning" hidden>认证文件默认只读，可能包含 API Key、OAuth access / refresh token。修改可能造成登录失效；只有明确确认显示并解锁后才允许保存或恢复。</div><p class="muted" style="margin-bottom:10px">凭据占位符保持不变即可保留原值。需要更换凭据时可用新值替换。保存和恢复均先比较 diff；写入前保留 *.bak-cockpit 备份。</p><label for="file-editor">配置内容</label><textarea class="code" id="file-editor" spellcheck="false" autocomplete="off"></textarea><pre class="report" id="file-report"></pre></div>`;
+  files.innerHTML = `<div class="card"><h2>配置文件 · 安全编辑</h2><label for="file-select">选择配置文件</label><select id="file-select"></select><div class="action-bar" style="margin-top:14px"><button class="btn" disabled id="file-save">预览并保存</button><button class="btn" id="file-reveal">显示凭据…</button><button class="btn" id="file-unlock" hidden>解锁认证文件…</button><button class="btn" id="file-restore">比较并恢复备份</button><span id="file-status" role="status"></span></div><div id="file-warning" class="warning" hidden>认证文件默认只读，可能包含 API Key、OAuth access / refresh token。修改可能造成登录失效；只有明确确认显示并解锁后才允许保存或恢复。</div><p class="muted" style="margin-bottom:10px">凭据占位符保持不变即可保留原值。需要更换凭据时可用新值替换。保存和恢复均先比较 diff；写入前保留 *.bak-cockpit 备份。</p><label for="file-editor">配置内容</label><textarea class="code" id="file-editor" spellcheck="false" autocomplete="off"></textarea><pre class="report" id="file-report"></pre></div>`;
   $("file-select").onchange = () => loadFile();
   $("file-save").onclick = () => previewFile(false); $("file-reveal").onclick = () => revealFile(false); $("file-unlock").onclick = () => revealFile(true); $("file-restore").onclick = () => previewFile(true);
-  $("file-editor").oninput = () => { uiState.fileDirty = true; $("file-status").textContent = "有未保存修改 · 保存前将比较 diff"; };
+  $("file-editor").oninput = updateEditor;
   $("skill-new-name").setAttribute("aria-label", "新 Skill 名称");
   $("toast").setAttribute("role", "status"); $("toast").setAttribute("aria-live", "polite");
-  document.querySelectorAll('button[onclick*="location.hash"]').forEach((button) => button.onclick = () => showView(button.textContent.includes("通知") ? "notify" : "models"));
+  mountDashboard();
 }
 mountControls();
 originalLoadState().then(() => { applyRoute(); enhanceAccessibility(); }).catch((error) => toast("加载失败：" + error.message, true));

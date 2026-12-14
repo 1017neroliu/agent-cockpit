@@ -7,7 +7,7 @@ async function checkProviderModels(agent, id) {
   if (!p) return;
   const models = [...new Set(agent === "claude-code" ? [p.model || a.settings.model].filter(Boolean) :
     (p.models?.length ? p.models : (agent === "codex" && a.settings.modelProvider === id ? [a.settings.model].filter(Boolean) : [])))];
-  if (!models.length) return toast("该 provider 尚未配置模型，请先填写模型 ID 后检测", true);
+  if (!models.length) return toast("该 Provider 尚未配置模型，请先填写模型 ID 后检测", true);
   $("model-check-dialog")?.remove();
   const dialog = document.createElement("dialog");
   dialog.id = "model-check-dialog";
@@ -15,7 +15,7 @@ async function checkProviderModels(agent, id) {
   dialog.style.cssText = "width:min(900px,92vw);max-height:85vh;overflow:auto;margin:auto;color:var(--fg);background:var(--bg2)";
   dialog.innerHTML = `<h2>模型可用性检测 · ${esc(a.label)} / ${esc(id)}</h2>
     <p class="muted">逐个发送真实的最小模型请求，可能产生少量费用；每个模型最多等待 30 秒。失败可能由认证、限流、网络或协议兼容性引起，请根据结果决定是否删除。</p>
-    <p class="muted">${agent === "claude-code" ? "删除会移除该 provider 配方，已应用到 settings.json 的配置保留。" : "删除只移除勾选的模型，保留 provider、密钥和其他模型；当前默认模型需先切换后才能删除。"}</p>
+    <p class="muted">${agent === "claude-code" ? "删除会移除该 Provider 配方，已应用到 settings.json 的配置保留。" : "删除只移除勾选的模型，保留 Provider、密钥和其他模型；当前默认模型需先切换后才能删除。"}</p>
     <p class="progress" role="status" aria-live="polite"></p>
     <table><thead><tr><th>选择删除</th><th>模型</th><th>检测结果</th><th>耗时</th></tr></thead><tbody></tbody></table>
     <div class="ops" style="margin-top:16px"><button class="btn danger remove" disabled>删除所选${agent === "claude-code" ? "配方" : "模型"}</button><button class="btn retry" disabled>重新检测</button><button class="btn stop">停止检测</button><button class="btn close">关闭</button></div>`;
@@ -40,7 +40,7 @@ async function checkProviderModels(agent, id) {
   retry.onclick = () => { dialog.close(); checkProviderModels(agent, id); };
   remove.onclick = async () => {
     const selected = rows.filter((r) => r.failed && r.checkbox.checked).map((r) => r.model);
-    if (!selected.length || !confirm(`确认${agent === "claude-code" ? "删除 provider 配方" : "从 provider 移除所选模型"}「${id}」？\n\n${selected.join("\n")}\n\n检测失败不一定表示模型永久不可用，配置写入前会自动备份。`)) return;
+    if (!selected.length || !confirm(`确认${agent === "claude-code" ? "删除 Provider 配方" : "从 Provider 移除所选模型"}「${id}」？\n\n${selected.join("\n")}\n\n检测失败不一定表示模型永久不可用，配置写入前会自动备份。`)) return;
     busy = true;
     remove.disabled = retry.disabled = close.disabled = true;
     try {
@@ -68,7 +68,7 @@ async function checkProviderModels(agent, id) {
       completed++;
       row.failed = !result.ok;
       row.checkbox.disabled = result.ok;
-      row.tr.querySelector(".result").textContent = `${result.ok ? "✅" : "⚠️"} ${result.message}`;
+      row.tr.querySelector(".result").textContent = `${result.ok ? "通过：" : "未通过："} ${result.message}`;
       row.tr.querySelector(".duration").textContent = result.elapsedMs == null ? "—" : `${(result.elapsedMs / 1000).toFixed(1)} 秒`;
     }
     const failed = rows.filter((r) => r.failed).length;

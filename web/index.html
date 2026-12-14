@@ -15,19 +15,6 @@
 body { background: var(--bg); color: var(--fg); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
 a { color: var(--accent); text-decoration: none; }
 
-header { display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--bg2); position: sticky; top: 0; z-index: 10; }
-header .logo { font-size: 17px; font-weight: 700; }
-header .logo span { color: var(--accent); }
-header .sub { color: var(--fg2); font-size: 12px; }
-header .spacer { flex: 1; }
-header .refresh { cursor: pointer; color: var(--fg2); border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-size: 12px; }
-header .refresh:hover { color: var(--fg); border-color: var(--fg2); }
-
-nav { display: flex; gap: 4px; padding: 10px 22px 0; border-bottom: 1px solid var(--border); background: var(--bg2); flex-wrap: wrap; }
-nav button { background: none; border: none; color: var(--fg2); padding: 8px 14px; cursor: pointer; font-size: 14px; border-bottom: 2px solid transparent; }
-nav button.active { color: var(--fg); border-bottom-color: var(--accent); }
-nav button:hover { color: var(--fg); }
-
 main { padding: 22px; max-width: 1180px; margin: 0 auto; }
 .view { display: none; }
 .view.active { display: block; }
@@ -103,41 +90,43 @@ pre.report.show { display: block; }
 .agent-tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
 .agent-tabs button { background: var(--bg2); border: 1px solid var(--border); color: var(--fg2); border-radius: 999px; padding: 5px 14px; cursor: pointer; font-size: 12.5px; }
 .agent-tabs button.active { color: var(--accent); border-color: var(--accent); background: rgba(31,111,235,.1); }
-.kv { display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; font-size: 13px; }
-.kv .k { color: var(--fg2); }
 </style>
 <link rel="stylesheet" href="/cockpit.css">
 </head>
 <body>
 
 <header>
-  <div class="logo">🛩 Agent <span>Cockpit</span></div>
-  <div class="sub">多 Agent 统一管理 · <span id="version"></span></div>
-  <div class="spacer"></div>
-  <button class="refresh" onclick="loadState()">↻ 刷新</button>
+  <div class="shell">
+    <button class="logo" onclick="showView('overview')" aria-label="Agent Cockpit 总览">
+      <svg viewBox="0 0 36 36" width="35" height="35" fill="currentColor" aria-hidden="true"><path d="M2 30 16 5q2-3 4 0l14 25-16-8z"/><path d="m11 32 7-7 7 7-7-2z"/></svg>Agent Cockpit
+    </button>
+    <nav>
+      <button data-view="overview" class="active">总览</button>
+      <button data-view="notify">通知</button>
+      <button data-view="models">模型与密钥</button>
+      <button data-view="skills">Skills</button>
+      <button data-view="plugins">插件与扩展</button>
+      <button data-view="files">配置文件</button>
+    </nav>
+    <span class="environment">本地环境</span>
+    <button class="refresh" aria-label="刷新" title="刷新配置" onclick="loadState()"></button>
+  </div>
 </header>
-
-<nav>
-  <button data-view="overview" class="active">总览</button>
-  <button data-view="notify">通知</button>
-  <button data-view="models">模型与密钥</button>
-  <button data-view="skills">Skills</button>
-  <button data-view="plugins">插件与扩展</button>
-  <button data-view="files">配置文件</button>
-</nav>
-
 <main>
-  <!-- ============ 总览 ============ -->
   <section class="view active" id="view-overview">
+    <div class="landscape">
+      <div id="terrain" aria-hidden="true"></div>
+      <h1>工作台总览</h1>
+      <div class="updated muted" id="updated"></div>
+      <div id="overview-summary"></div>
+      <div id="resource-counts"></div>
+    </div>
+    <div class="section-head"><h2>Agent 状态</h2><button class="btn primary" id="test-all" onclick="testNotify('')">测试全部通知</button></div>
     <div class="grid cols3" id="overview-cards"></div>
-    <div class="card">
-      <h3>快捷操作</h3>
-      <div class="row">
-        <button class="btn" onclick="testNotify('')">🔊 测试通知(全部通道)</button>
-        <button class="btn" onclick="location.hash='';showView('notify')">⚙️ 通知设置</button>
-        <button class="btn" onclick="location.hash='';showView('models')">🤖 模型与密钥</button>
-      </div>
-      <pre class="report" id="overview-report"></pre>
+    <pre class="report" id="overview-report" role="status"></pre>
+    <div class="dashboard-bottom">
+      <section class="card"><div class="section-head"><h2>静态配置检查</h2><button class="link" id="summary-pending" onclick="showView('plugins')"></button></div><div id="overview-issues"></div></section>
+      <section class="card"><div class="section-head"><h2>通知测试记录</h2><button class="link" id="open-notify" onclick="showView('notify')">通知设置</button></div><div id="recent-notices"></div></section>
     </div>
   </section>
 
@@ -146,37 +135,39 @@ pre.report.show { display: block; }
     <div class="card">
       <h2 style="margin-bottom:4px">工作模式</h2>
       <div class="row" style="margin-bottom:12px">
-        <button id="mode-present" class="btn" onclick="setMode('present')">💻 在电脑前</button>
-        <button id="mode-away" class="btn" onclick="setMode('away')">🚶 离开电脑</button>
+        <button id="mode-present" class="btn" onclick="setMode('present')">在电脑前</button>
+        <button id="mode-away" class="btn" onclick="setMode('away')">离开电脑</button>
         <span id="presence-status" class="badge"></span>
       </div>
-      <div class="muted" style="margin-bottom:12px">在电脑前：保留当前提醒策略。离开电脑：每轮结束均提醒，包含状态标记和当前对话最后 10 行内容；等待输入立即提醒。切换不会改动下方通知通道。</div>
+      <div class="muted" style="margin-bottom:12px">在电脑前：保留当前提醒策略。离开电脑：每轮结束均提醒，包含状态标记和当前对话最后 10 行内容；等待输入立即提醒。自动模式会同步切换本地与手机通道。</div>
       <div class="muted" id="away-channel-hint" style="margin-bottom:14px"></div>
       <h2 style="margin-bottom:4px">通知通道</h2>
-      <div class="muted" style="margin-bottom:14px">配置对所有 agent 生效,保存后立即生效,无需重启。来源:~/.agent-notify/notify.conf</div>
+      <div class="muted" style="margin-bottom:14px">配置对所有 Agent 生效，保存后立即生效，无需重启。来源：~/.agent-notify/notify.conf</div>
       <div class="grid cols2" id="notify-channels"></div>
     </div>
 
     <div class="grid cols2">
       <div class="card">
         <h2 style="margin-bottom:4px">提醒策略</h2>
-        <div class="muted" style="margin-bottom:12px">在电脑前模式按最短时长提醒完成；离开模式忽略时长阈值。事件覆盖取决于 agent：Pi 支持完成/错误/中断/等待输入；Claude、Codex 仅能提醒其 hook 提供的事件，进程被强杀时无法保证通知。</div>
+        <div class="muted" style="margin-bottom:12px">在电脑前模式按最短时长提醒完成；离开模式忽略时长阈值。事件覆盖取决于 Agent：Pi 支持完成/错误/中断/等待输入；Claude、Codex 仅能提醒其 hook 提供的事件，进程被强杀时无法保证通知。</div>
         <div class="field">
-          <label>任务完成提醒的最短时长(秒,0 = 每轮都提醒)</label>
+          <label>任务完成提醒的最短时长（秒，0 表示每轮都提醒）</label>
           <input type="number" id="f-min_task_seconds" min="0">
         </div>
-        <h3>哪些 agent 允许发通知(留空 = 全部)</h3>
+        <div class="field"><label for="quiet-hours">静默时段（本地时间，支持跨午夜，留空关闭）</label><input type="text" placeholder="22:00-08:00" id="quiet-hours"></div>
+        <h3>允许通知的 Agent（全部取消即静音）</h3>
         <div class="row" id="notify-agent-toggles" style="gap:18px; margin-bottom:8px"></div>
       </div>
 
       <div class="card">
         <h2 style="margin-bottom:4px">模式与测试</h2>
-        <div class="muted" style="margin-bottom:12px">快捷切换:只推手机 / 只用本机 / 全开 / 全关</div>
+        <div class="muted" style="margin-bottom:12px">切换本机声音、桌面弹窗和 Bark。终端与 WLED 独立设置。自动模式跟随工作模式，在电脑前使用本地提醒，离开时使用手机。</div>
         <div class="row" style="margin-bottom:14px">
-          <button class="btn" onclick="setMode('phone')">📱 phone</button>
-          <button class="btn" onclick="setMode('local')">💻 local</button>
-          <button class="btn" onclick="setMode('all')">🌐 all</button>
-          <button class="btn" onclick="setMode('off')">🔇 off</button>
+          <button class="btn" onclick="setMode('auto')">自动</button>
+          <button class="btn" onclick="setMode('phone')">手机</button>
+          <button class="btn" onclick="setMode('local')">本地</button>
+          <button class="btn" onclick="setMode('all')">全部</button>
+          <button class="btn" onclick="setMode('off')">关闭</button>
         </div>
         <h3>发送测试通知</h3>
         <div class="row">
@@ -189,7 +180,7 @@ pre.report.show { display: block; }
     </div>
 
     <div class="row">
-      <button class="btn primary" onclick="saveNotify()">💾 保存通知配置</button>
+      <button class="btn primary" onclick="saveNotify()">保存通知配置</button>
       <span class="muted">保存只改动有变化的项</span>
     </div>
   </section>
@@ -207,11 +198,11 @@ pre.report.show { display: block; }
       <div class="row" style="justify-content:space-between; margin-bottom:10px">
         <h2 style="margin:0">Skills 管理</h2>
         <div class="row">
-          <input type="text" id="skill-new-name" placeholder="新 skill 名称(如 my-skill)" style="width:240px">
+          <input type="text" id="skill-new-name" placeholder="新 Skill 名称（如 my-skill）" style="width:240px">
           <button class="btn primary" onclick="createSkill()">＋ 从模板创建</button>
         </div>
       </div>
-      <div class="muted" style="margin-bottom:10px">支持启用/停用/删除;目录后缀 <span class="mono">.disabled</span> 即停用。Claude Code 与 Pi 均遵循 Agent Skills 标准</div>
+      <div class="muted" style="margin-bottom:10px">支持启用、停用和删除。目录后缀 <span class="mono">.disabled</span> 即停用。Claude Code 与 Pi 均遵循 Agent Skills 标准</div>
       <div id="skills-tabs" class="agent-tabs"></div>
       <div id="skills-panel"></div>
     </div>
@@ -229,7 +220,7 @@ pre.report.show { display: block; }
         <h2 style="margin:0">原始配置编辑</h2>
         <div class="row">
           <select id="file-select" style="width:320px" onchange="loadFile()"></select>
-          <button class="btn primary" onclick="saveFile()">💾 保存</button>
+          <button class="btn primary" onclick="saveFile()">保存</button>
         </div>
       </div>
       <div class="muted" style="margin-bottom:10px">保存前自动备份为 <span class="mono">*.bak-cockpit</span>;JSON 会先校验。改错可从备份恢复</div>
@@ -237,6 +228,7 @@ pre.report.show { display: block; }
       <pre class="report" id="file-report"></pre>
     </div>
   </section>
+  <footer>Agent Cockpit <span id="version"></span></footer>
 </main>
 
 <div id="toast"></div>
@@ -274,48 +266,19 @@ function showView(name) {
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => showView(b.dataset.view));
 
 // ---------- 总览 ----------
-function renderOverview() {
-  const wrap = $("overview-cards");
-  wrap.innerHTML = "";
-  for (const id of ["claude-code", "pi", "codex"]) {
-    const a = S.agents[id];
-    const el = document.createElement("div");
-    el.className = "card";
-    const model = id === "claude-code" ? a.settings.model : id === "pi" ? a.settings.defaultModel : a.settings.model;
-    const provider = id === "pi" ? a.settings.defaultProvider : id === "codex" ? a.settings.modelProvider : "Anthropic";
-    const notifyOn = !S.notify.enabledAgents.length || S.notify.enabledAgents.includes(id);
-    const parts = [];
-    parts.push(`<div class="row" style="justify-content:space-between; margin-bottom:8px">
-      <strong style="font-size:15px">${a.label}</strong>
-      <span class="badge ${a.detected ? "detected" : "missing"}">${a.detected ? "已检测" : "未安装"}</span></div>`);
-    parts.push(`<div class="kv" style="margin-bottom:10px">
-      <div class="k">当前模型</div><div class="mono">${esc(model || "(未设置)")}</div>
-      <div class="k">Provider</div><div class="mono">${esc(provider || "-")}</div>
-      <div class="k">Skills</div><div>${(a.skills || []).length} 个</div>
-      <div class="k">通知</div><div><span class="badge ${notifyOn ? "on" : "off"}">${notifyOn ? "已启用" : "已静音"}</span></div>
-    </div>`);
-    const testBtn = a.detected ? `<button class="btn small" onclick="testNotify('${id}')">🔊 测试通知</button>` : "";
-    const toggleBtn = a.detected ? `<button class="btn small" onclick="toggleAgentNotify('${id}', ${!notifyOn})">${notifyOn ? "🔕 静音此 agent" : "🔔 取消静音"}</button>` : "";
-    parts.push(`<div class="row" style="justify-content:flex-end; gap:8px">${toggleBtn}${testBtn}</div>`);
-    el.innerHTML = parts.join("");
-    wrap.appendChild(el);
-  }
-  const an = $("overview-report");
-  an.classList.remove("show");
-}
-
 async function toggleAgentNotify(agentId, enable) {
   const list = new Set(S.notify.enabledAgents);
   const all = ["claude-code", "pi", "codex"];
+  list.delete("none");
   if (enable) {
     list.add(agentId);
     if (list.size === all.length) list.clear(); // 全部启用等价于留空
   } else {
-    all.forEach((a) => list.add(a)); // 先确保齐全
+    if (!list.size) all.forEach((a) => list.add(a)); // 先确保齐全
     list.delete(agentId);
     if (list.size === all.length) list.clear();
   }
-  const conf = { agents: [...list].join(",") };
+  const conf = { agents: !enable && !list.size ? "none" : [...list].filter(id=>id!=="none").join(",") };
   await api("/api/notify/conf", { method: "PUT", body: JSON.stringify(conf) });
   toast(enable ? `已恢复 ${agentId} 的通知` : `已静音 ${agentId} 的通知`);
   await loadState();
@@ -323,15 +286,16 @@ async function toggleAgentNotify(agentId, enable) {
 
 // ---------- 通知 ----------
 const CHANNELS = [
-  { key: "local_sound", name: "本机提示音", desc: "完成任务播放柔和音效,卡住播放急促音效", detail: "sounds" },
-  { key: "desktop_popup", name: "桌面弹窗", desc: "系统通知中心弹窗,应用名 = agent 名" },
-  { key: "terminal", name: "终端 OSC 通知", desc: "Ghostty / iTerm2 / WezTerm / Kitty 原生通知,仅交互终端" },
-  { key: "bark", name: "Bark 手机推送", desc: "iPhone 推送,按 agent 分组,卡住升级 critical 穿透勿扰", detail: "bark" },
-  { key: "wled", name: "WLED 灯带", desc: "完成 = 绿灯常亮,卡住 = 红灯闪烁,操作后熄灭", detail: "wled" },
+  { key: "local_sound", name: "本机提示音", desc: "完成任务播放柔和音效，卡住播放急促音效", detail: "sounds" },
+  { key: "desktop_popup", name: "桌面弹窗", desc: "系统通知中心弹窗，应用名 = Agent 名" },
+  { key: "terminal", name: "终端 OSC 通知", desc: "Ghostty / iTerm2 / WezTerm / Kitty 原生通知，仅交互终端" },
+  { key: "bark", name: "Bark 手机推送", desc: "iPhone 推送，按 agent 分组，卡住升级 critical 穿透勿扰", detail: "bark" },
+  { key: "wled", name: "WLED 灯带", desc: "完成 = 绿灯常亮，卡住 = 红灯闪烁,操作后熄灭", detail: "wled" },
 ];
 
 function renderNotify() {
   const c = S.notify.conf;
+  $("quiet-hours").value=c.quiet_hours||"";
   const away = c.presence === "away";
   $("presence-status").textContent = away ? "当前：离开电脑" : "当前：在电脑前";
   $("mode-present").classList.toggle("primary", !away);
@@ -347,8 +311,8 @@ function renderNotify() {
     el.className = "card chan";
     let detail = "";
     if (ch.detail === "bark") {
-      detail = `<div class="field"><label>Bark Key(App 首页 URL 里 api.day.app/ 后面那串)</label>
-        <input type="password" id="f-bark_key" value="${esc(c.bark_key)}" placeholder="未配置"></div>`;
+      detail = `<div class="field"><label>Bark Key（App 首页 URL 中 api.day.app/ 后的内容）</label>
+        <input type="password" id="f-bark_key" autocomplete="new-password" placeholder="未配置"></div>`;
     } else if (ch.detail === "wled") {
       detail = `<div class="field"><label>WLED 灯带 IP</label>
         <input type="text" id="f-wled_ip" value="${esc(c.wled_ip)}" placeholder="例如 192.168.1.50"></div>`;
@@ -383,7 +347,7 @@ function renderNotify() {
 }
 
 async function saveNotify() {
-  const conf = {};
+  const conf = {quiet_hours:$("quiet-hours").value.trim()};
   document.querySelectorAll("[data-chan]").forEach((el) => (conf[el.dataset.chan] = el.checked ? "yes" : "no"));
   conf.min_task_seconds = $("f-min_task_seconds").value || "180";
   const set = (id, key) => { const el = $(id); if (el && el.value.trim()) conf[key] = el.value.trim(); };
@@ -392,29 +356,33 @@ async function saveNotify() {
   // agent 静音开关
   const all = ["claude-code", "pi", "codex"];
   const enabled = all.filter((id) => { const el = document.querySelector(`[data-agenttoggle="${id}"]`); return el && el.checked; });
-  conf.agents = enabled.length === all.length ? "" : enabled.join(",");
+  conf.agents = enabled.length === all.length ? "" : enabled.join(",") || "none";
+  if (["local_sound","desktop_popup","bark"].some(k=>conf[k]!==S.notify.conf[k])) conf.auto_mode="no";
   await api("/api/notify/conf", { method: "PUT", body: JSON.stringify({ conf }) });
-  toast("✅ 通知配置已保存,立即生效");
+  toast("通知配置已保存，立即生效");
   await loadState();
 }
 
 async function setMode(mode) {
   const r = await api("/api/notify/mode", { method: "POST", body: JSON.stringify({ mode }) });
-  toast(r.output || "已切换");
+  toast("通知模式已切换");
   await loadState();
 }
 
 async function testNotify(agent) {
-  const el = $(agent ? "notify-report" : "overview-report") || $("overview-report");
+  const el = $("view-notify").classList.contains("active") ? $("notify-report") : $("overview-report");
   el.classList.add("show");
   el.textContent = "发送中…";
+  let success = false;
   try {
     const r = await api("/api/notify/test", { method: "POST", body: JSON.stringify({ agent }) });
-    el.textContent = `【${agent || "全部"}】测试结果:\n` + (r.output || "(无输出)");
+    success = r.ok !== false;
+    el.textContent = `【${S.agents[agent]?.label || "全部"}】${success ? "测试结果" : "测试失败"}：\n` + (r.output || "(无输出)");
   } catch (e) {
-    el.textContent = "测试失败: " + e.message;
+    el.textContent = "测试失败：" + e.message;
   }
   await loadState();
+  return success;
 }
 
 // ---------- 模型与密钥 ----------
@@ -422,16 +390,16 @@ function renderModels() {
   const tabs = $("models-tabs");
   tabs.innerHTML = "";
   for (const id of ["claude-code", "pi", "codex"]) {
-    if (!S.agents[id].detected) continue;
+    if (!S.agents[id].detected && !S.agents[id].providers.length && id !== modelsAgent) continue;
     const b = document.createElement("button");
     b.textContent = S.agents[id].label;
     b.className = id === modelsAgent ? "active" : "";
-    b.onclick = () => { modelsAgent = id; renderModels(); };
+    b.onclick = () => { modelsAgent = id; renderModels(); syncRoute("models"); };
     tabs.appendChild(b);
   }
   const panel = $("models-panel");
   const a = S.agents[modelsAgent];
-  if (!a) { panel.innerHTML = `<div class="card"><div class="empty">该 agent 未安装</div></div>`; return; }
+  if (!a) { panel.innerHTML = `<div class="card"><div class="empty">该 Agent 未安装</div></div>`; return; }
 
   let html = "";
   if (modelsAgent === "claude-code") {
@@ -442,44 +410,44 @@ function renderModels() {
         <td class="mono">${esc(p.baseUrl)}</td>
         <td class="mono">${p.model ? esc(p.model) : "<i class='muted'>-</i>"}</td>
         <td class="mono">${p.authStyle === "api-key" ? "x-api-key" : "Bearer"}</td>
-        <td class="mono">${p.apiKeySet ? esc(p.apiKeyMasked) : "<i class='muted'>无</i>"}</td>
+        <td class="mono">${p.apiKeySet ? "••••••••" : "<i class='muted'>无</i>"}</td>
         <td><div class="ops">
           <button class="btn small" onclick="useClaudeProvider('${esc(p.id)}')">设为默认</button>
-          <button class="btn small" onclick="editClaudeKey('${esc(p.id)}')">改 Key</button>
+          <button class="btn small" onclick="editClaudeKey('${esc(p.id)}')">修改密钥</button>
           <button class="btn small danger" onclick="delClaudeProvider('${esc(p.id)}')">删</button>
         </div></td>
       </tr>`).join("");
     html = `
     <div class="card">
       <h2>模型</h2>
-      <div class="field"><label>默认模型(留空 = Claude Code 自行选择;如 claude-sonnet-4-5)</label>
+      <div class="field"><label>默认模型（留空由 Claude Code 自行选择）</label>
         <input type="text" id="c-cc-model" value="${esc(s.model)}" placeholder="claude-sonnet-4-5"></div>
-      <h3>API 接入(可选,写入 settings.json 的 env)</h3>
+      <h3>API 接入（可选，写入 settings.json 的 env）</h3>
       <div class="form-row">
-        <div class="field"><label>ANTHROPIC_BASE_URL(不含 /v1,Claude 自动拼接 /v1/messages)</label>
+        <div class="field"><label>ANTHROPIC_BASE_URL（不含 /v1）</label>
           <input type="text" id="c-cc-baseurl" value="${esc(s.envAnthropicBaseUrl)}" placeholder="https://api.anthropic.com"></div>
-        <div class="field"><label>ANTHROPIC_AUTH_TOKEN(Bearer 认证,llmops 网关用这个;留空不动,填 none 清除)</label>
-          <input type="password" id="c-cc-authtoken" placeholder="${s.envAnthropicAuthTokenSet ? s.envAnthropicAuthTokenMasked : "未设置"}"></div>
-        <div class="field"><label>ANTHROPIC_API_KEY(x-api-key 认证;留空不动,填 none 清除)</label>
-          <input type="password" id="c-cc-apikey" placeholder="${s.envAnthropicApiKeySet ? s.envAnthropicApiKeyMasked : "未设置"}"></div>
+        <div class="field"><label>ANTHROPIC_AUTH_TOKEN（Bearer 认证）</label>
+          <input type="password" id="c-cc-authtoken" autocomplete="new-password"></div>
+        <div class="field"><label>ANTHROPIC_API_KEY（x-api-key 认证）</label>
+          <input type="password" id="c-cc-apikey" autocomplete="new-password"></div>
       </div>
-      <button class="btn primary" onclick="saveClaudeCode()">💾 保存</button>
+      <button class="btn primary" onclick="saveClaudeCode()">保存</button>
     </div>
     <div class="card">
-      <h2 style="margin-bottom:4px">Provider 配方(~/.agent-cockpit/claude-providers.json)</h2>
-      <div class="muted" style="margin-bottom:10px">Claude Code 原生只认 settings.json 里单份网关配置,这里存多份配方;「设为默认」= 把配方写入 settings.json(重启 claude 生效)。配方含明文 key,文件权限 0600;首次已自动从 Pi 的 anthropic-messages provider 导入。</div>
-      <table><thead><tr><th>ID</th><th>Base URL</th><th>默认模型</th><th>认证</th><th>API Key</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="6" class="empty">暂无配方</td></tr>`}</tbody></table>
+      <h2 style="margin-bottom:4px">Provider 配方（~/.agent-cockpit/claude-providers.json）</h2>
+      <div class="muted" style="margin-bottom:10px">选择默认配方后，将网关、认证方式和模型写入 settings.json，新会话生效。配方文件含密钥，请勿分享。</div>
+      <div class="table-scroll"><table><thead><tr><th>ID</th><th>Base URL</th><th>默认模型</th><th>认证</th><th>API Key</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="6" class="empty">暂无配方</td></tr>`}</tbody></table></div>
       <h3>新增配方</h3>
       <div class="form-row">
-        <div class="field"><label>ID(如 llmops-anthropic)</label><input type="text" id="c-cc-npid"></div>
-        <div class="field"><label>Base URL</label><input type="text" id="c-cc-npurl" placeholder="https://example.com"></div>
+        <div class="field"><label>ID（如 llmops-anthropic）</label><input type="text" id="c-cc-npid"></div>
+        <div class="field"><label>Base URL（不含 /v1）</label><input type="text" id="c-cc-npurl" placeholder="https://example.com"></div>
         <div class="field"><label>API Key</label><input type="password" id="c-cc-npkey"></div>
         <div class="field"><label>认证方式</label><select id="c-cc-npauth">
-          <option value="bearer">Bearer(ANTHROPIC_AUTH_TOKEN,llmops 网关用这个)</option>
-          <option value="api-key">x-api-key(ANTHROPIC_API_KEY)</option>
+          <option value="bearer">Bearer（ANTHROPIC_AUTH_TOKEN）</option>
+          <option value="api-key">x-api-key（ANTHROPIC_API_KEY）</option>
         </select></div>
-        <div class="field"><label>默认模型(可选)</label><input type="text" id="c-cc-npmodel" placeholder="如 anthropic/glm-5[1m]"></div>
+        <div class="field"><label>默认模型（可选）</label><input type="text" id="c-cc-npmodel" placeholder="如 anthropic/glm-5[1m]"></div>
       </div>
       <button class="btn" onclick="addClaudeProvider()">＋ 添加</button>
     </div>`;
@@ -490,11 +458,11 @@ function renderModels() {
         <td class="mono">${esc(p.id)}</td>
         <td class="mono">${esc(p.baseUrl)}</td>
         <td class="mono">${esc(p.api)}</td>
-        <td class="mono">${p.apiKeySet ? esc(p.apiKeyMasked) : "<i class='muted'>无</i>"}</td>
+        <td class="mono">${p.apiKeySet ? "••••••••" : "<i class='muted'>无</i>"}</td>
         <td class="muted mono" title="${esc(p.models.join(", "))}">${esc(p.models.join(", ").slice(0, 60) || "-")}</td>
         <td><div class="ops">
           <button class="btn small" onclick="usePiProvider('${esc(p.id)}')">设为默认</button>
-          <button class="btn small" onclick="editPiProvider(${i})">改 Key</button>
+          <button class="btn small" onclick="editPiProvider(${i})">修改密钥</button>
           <button class="btn small" onclick="editPiModels(${i})">改模型</button>
           <button class="btn small danger" onclick="delPiProvider('${esc(p.id)}')">删</button>
         </div></td>
@@ -503,19 +471,19 @@ function renderModels() {
     <div class="card">
       <h2>默认模型</h2>
       <div class="form-row">
-        <div class="field"><label>defaultProvider</label><input type="text" id="c-pi-provider" value="${esc(s.defaultProvider)}"></div>
-        <div class="field"><label>defaultModel</label><input type="text" id="c-pi-model" value="${esc(s.defaultModel)}"></div>
+        <div class="field"><label>默认 Provider</label><input type="text" id="c-pi-provider" value="${esc(s.defaultProvider)}"></div>
+        <div class="field"><label>默认模型</label><input type="text" id="c-pi-model" value="${esc(s.defaultModel)}"></div>
       </div>
-      <button class="btn primary" onclick="savePi()">💾 保存</button>
+      <button class="btn primary" onclick="savePi()">保存</button>
     </div>
     <div class="card">
-      <h2 style="margin-bottom:4px">自定义 Provider(~/.pi/agent/models.json)</h2>
-      <div class="muted" style="margin-bottom:10px">API key 只在填写时更新,不会回显明文</div>
-      <table><thead><tr><th>ID</th><th>Base URL</th><th>API</th><th>API Key</th><th>模型</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="6" class="empty">暂无自定义 provider</td></tr>`}</tbody></table>
+      <h2 style="margin-bottom:4px">自定义 Provider（~/.pi/agent/models.json）</h2>
+      <div class="muted" style="margin-bottom:10px">仅填写时更新 API Key，留空不修改。</div>
+      <div class="table-scroll"><table><thead><tr><th>ID</th><th>Base URL</th><th>API</th><th>API Key</th><th>模型</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="6" class="empty">暂无自定义 Provider</td></tr>`}</tbody></table></div>
       <h3>新增 Provider</h3>
       <div class="form-row">
-        <div class="field"><label>ID(如 my-openai)</label><input type="text" id="c-pi-npid"></div>
+        <div class="field"><label>ID（如 my-openai）</label><input type="text" id="c-pi-npid"></div>
         <div class="field"><label>Base URL</label><input type="text" id="c-pi-npurl" placeholder="https://example.com/v1"></div>
         <div class="field"><label>API 类型</label><select id="c-pi-npapi">
           <option value="openai-completions">openai-completions</option>
@@ -524,7 +492,7 @@ function renderModels() {
           <option value="google-generative-ai">google-generative-ai</option>
         </select></div>
         <div class="field"><label>API Key</label><input type="password" id="c-pi-npkey"></div>
-        <div class="field"><label>模型 ID(逗号分隔,可多个)</label><input type="text" id="c-pi-npmodels" placeholder="如 gpt-5.1, gpt-5.1-mini"></div>
+        <div class="field"><label>模型 ID（逗号分隔，可多个）</label><input type="text" id="c-pi-npmodels" placeholder="如 gpt-5.1, gpt-5.1-mini"></div>
       </div>
       <button class="btn" onclick="addPiProvider()">＋ 添加</button>
     </div>`;
@@ -535,7 +503,7 @@ function renderModels() {
         <td class="mono">${esc(p.id)}</td>
         <td class="mono">${esc(p.name || "-")}</td>
         <td class="mono">${esc(p.baseUrl)}</td>
-        <td class="mono">${p.envKey ? esc(p.envKey) : "<i class='muted'>auth.json</i>"}</td>
+        <td class="mono">${p.envKey ? "环境变量 · " + esc(p.envKey) : esc(p.keySource)}</td>
         <td class="mono">${esc(p.wireApi)}</td>
         <td class="muted mono" title="${esc((p.models || []).join(", "))}">${esc((p.models || []).join(", ").slice(0, 40) || "-")}</td>
         <td><div class="ops">
@@ -550,30 +518,31 @@ function renderModels() {
     <div class="card">
       <h2>模型</h2>
       <div class="form-row">
-        <div class="field"><label>model</label><input type="text" id="c-cx-model" value="${esc(s.model)}"></div>
-        <div class="field"><label>model_provider(对应下方 provider)</label><input type="text" id="c-cx-provider" value="${esc(s.modelProvider)}"></div>
+        <div class="field"><label>默认模型</label><input type="text" id="c-cx-model" value="${esc(s.model)}"></div>
+        <div class="field"><label>model_provider（对应下方 Provider）</label><input type="text" id="c-cx-provider" value="${esc(s.modelProvider)}"></div>
       </div>
-      <button class="btn primary" onclick="saveCodex()">💾 保存</button>
+      <button class="btn primary" onclick="saveCodex()">保存</button>
     </div>
     <div class="card">
-      <h2>API Key(~/.codex/auth.json)</h2>
-      <div class="field"><label>OPENAI_API_KEY(留空 = 不修改;填 none 清除)</label>
-        <input type="password" id="c-cx-apikey" placeholder="${a.auth.apiKeySet ? a.auth.apiKeyMasked : "未设置"}"></div>
-      <button class="btn primary" onclick="saveCodexAuth()">💾 保存 Key</button>
+      <h2>API Key（~/.codex/auth.json）</h2>
+      <p class="muted">认证模式：${["apikey", "chatgpt", "chatgptAuthTokens"].includes(a.auth.mode) ? a.auth.mode : "未识别"}</p>
+      <div class="field"><label>OPENAI_API_KEY</label>
+        <input type="password" id="c-cx-apikey" autocomplete="new-password"></div>
+      <button class="btn primary" onclick="saveCodexAuth()">保存密钥</button>
     </div>
     <div class="card">
-      <h2 style="margin-bottom:4px">Provider(~/.codex/config.toml [model_providers.*])</h2>
-      <div class="muted" style="margin-bottom:10px">key 走 env_key 时需自行把变量写入 ~/.bashrc(面板不代管 shell 环境);不填 env_key 则使用上方 auth.json 的 key。模型列表为面板扩展字段(codex 本身忽略),供展示与「设为默认」选择;codex 内 /model 列表由 model-catalogs + profile 决定——已生成: ${(a.profiles || []).map((pf) => esc(pf.file)).join("、") || "无(点行内「生成 /model」可自动生成)"}。</div>
-      <table><thead><tr><th>ID</th><th>名称</th><th>Base URL</th><th>env_key</th><th>wire_api</th><th>模型</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="7" class="empty">暂无</td></tr>`}</tbody></table>
+      <h2 style="margin-bottom:4px">Provider（~/.codex/config.toml [model_providers.*]）</h2>
+      <div class="muted" style="margin-bottom:10px">使用 env_key 时请自行设置环境变量，留空则使用 auth.json。生成配置后，使用 codex --profile 启动。已生成：${(a.profiles || []).map((pf) => esc(pf.file)).join("、") || "无（可在更多菜单中生成）"}。</div>
+      <div class="table-scroll"><table><thead><tr><th>ID</th><th>名称</th><th>Base URL</th><th>密钥来源</th><th>wire_api</th><th>模型</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="7" class="empty">暂无</td></tr>`}</tbody></table></div>
       <h3>新增 Provider</h3>
       <div class="form-row">
-        <div class="field"><label>ID(如 my-gateway)</label><input type="text" id="c-cx-npid"></div>
-        <div class="field"><label>显示名(可选)</label><input type="text" id="c-cx-npname"></div>
+        <div class="field"><label>ID（如 my-gateway）</label><input type="text" id="c-cx-npid"></div>
+        <div class="field"><label>显示名（可选）</label><input type="text" id="c-cx-npname"></div>
         <div class="field"><label>Base URL</label><input type="text" id="c-cx-npurl" placeholder="https://example.com/v1"></div>
-        <div class="field"><label>env_key(环境变量名,可选)</label><input type="text" id="c-cx-npkey" placeholder="MY_API_KEY"></div>
-        <div class="field"><label>模型 ID(逗号分隔,可选)</label><input type="text" id="c-cx-npmodels" placeholder="如 openai/glm-5[1m], openai/glm-5.3"></div>
-        <div class="field"><label>wire_api(codex 0.146+ 仅支持 responses)</label><select id="c-cx-npwire">
+        <div class="field"><label>env_key（环境变量名，可选）</label><input type="text" id="c-cx-npkey" placeholder="MY_API_KEY"></div>
+        <div class="field"><label>模型 ID（逗号分隔，可选）</label><input type="text" id="c-cx-npmodels" placeholder="如 openai/glm-5[1m], openai/glm-5.3"></div>
+        <div class="field"><label>wire_api（Codex 0.146+ 仅支持 responses）</label><select id="c-cx-npwire">
           <option value="responses">responses</option>
         </select></div>
       </div>
@@ -603,28 +572,28 @@ async function saveClaudeCode() {
   if (tok === "none") body.ANTHROPIC_AUTH_TOKEN = "";
   else if (tok) body.ANTHROPIC_AUTH_TOKEN = tok;
   await api("/api/agent/claude-code/config", { method: "PUT", body: JSON.stringify(body) });
-  toast("✅ Claude Code 配置已保存(新会话生效)");
+  toast("Claude Code 配置已保存（新会话生效）");
   await loadState();
 }
 
 async function useClaudeProvider(id) {
-  if (!confirm(`把配方「${id}」写入 settings.json 作为当前网关?(重启 claude code 生效)`)) return;
+  if (!confirm(`把配方「${id}」写入 settings.json 作为当前网关？（重启 Claude Code 生效）`)) return;
   const r = await api("/api/agent/claude-code/providers", { method: "POST", body: JSON.stringify({ action: "apply", id }) });
   const a = (r && r.applied) || {};
-  toast(`✅ 已应用 ${id}: ${a.baseUrl || ""}${a.model ? " / " + a.model : ""}(新会话生效)`);
+  toast(`已应用 ${id}：${a.baseUrl || ""}${a.model ? " / " + a.model : ""}（新会话生效）`);
   await loadState();
 }
 
 async function editClaudeKey(id) {
-  const key = prompt(`更新 ${id} 的 API Key(留空取消;填 none 删除配方中的 key):`);
+  const key = await requestProviderKey(S.agents["claude-code"].providers.find(p => p.id === id));
   if (key === null) return;
   await api("/api/agent/claude-code/providers", { method: "POST", body: JSON.stringify({ action: "update", id, newApiKey: key === "none" ? "none" : key }) });
-  toast(key === "none" ? "已删除配方中的 key" : "✅ API Key 已更新");
+  toast(key === "none" ? "已删除配方中的密钥" : "API Key 已更新");
   await loadState();
 }
 
 async function delClaudeProvider(id) {
-  if (!confirm(`删除配方「${id}」?(不影响 settings.json 当前生效配置)`)) return;
+  if (!confirm(`删除配方「${id}」？（不影响 settings.json 当前生效配置）`)) return;
   await api("/api/agent/claude-code/providers", { method: "POST", body: JSON.stringify({ action: "delete", id }) });
   toast("已删除 " + id);
   await loadState();
@@ -641,26 +610,26 @@ async function addClaudeProvider() {
     authStyle: $("c-cc-npauth").value,
     model: $("c-cc-npmodel").value.trim(),
   })});
-  toast("✅ 配方已添加");
+  toast("配方已添加");
   await loadState();
 }
 
 async function savePi() {
   const body = { defaultProvider: $("c-pi-provider").value.trim(), defaultModel: $("c-pi-model").value.trim() };
   await api("/api/agent/pi/config", { method: "PUT", body: JSON.stringify(body) });
-  toast("✅ Pi 默认模型已保存(新会话生效)");
+  toast("Pi 默认模型已保存（新会话生效）");
   await loadState();
 }
 
 async function usePiProvider(id) {
   const p = S.agents.pi.providers.find((x) => x.id === id);
-  if (!p || !p.models.length) return toast(`provider「${id}」还没配模型,请先点「改模型」填写`, true);
+  if (!p || !p.models.length) return toast(`Provider「${id}」还没配模型，请先点「改模型」填写`, true);
   let model = p.models[0];
   if (p.models.length > 1) {
     const input = prompt(
-      `${p.id} 有 ${p.models.length} 个模型,设哪个为默认?\n` +
+      `${p.id} 有 ${p.models.length} 个模型，设哪个为默认？\n` +
       p.models.map((m, i) => `${i + 1}. ${m}`).join("\n") +
-      "\n输入序号或模型 ID(直接确定选第 1 个):",
+      "\n输入序号或模型 ID（直接确定选第 1 个）：",
       p.models[0]
     );
     if (input === null) return;
@@ -673,30 +642,30 @@ async function usePiProvider(id) {
     }
   }
   await api("/api/agent/pi/config", { method: "PUT", body: JSON.stringify({ defaultProvider: id, defaultModel: model }) });
-  toast(`✅ 默认模型已切到 ${id} / ${model}(新会话生效;当前会话用 /model 切)`);
+  toast(`默认模型已切到 ${id} / ${model}（新会话生效，当前会话用 /model 切换）`);
   await loadState();
 }
 
 async function editPiProvider(i) {
   const p = S.agents.pi.providers[i];
-  const key = prompt(`更新 ${p.id} 的 API Key(留空取消,填 none 删除):`);
+  const key = await requestProviderKey(p);
   if (key === null) return;
   await api("/api/agent/pi/providers", { method: "POST", body: JSON.stringify({ action: "update", id: p.id, newApiKey: key === "none" ? "none" : key }) });
-  toast(key === "none" ? "已删除该 provider 的 key" : "✅ API Key 已更新");
+  toast(key === "none" ? "已删除该 Provider 的密钥" : "API Key 已更新");
   await loadState();
 }
 
 async function editPiModels(i) {
   const p = S.agents.pi.providers[i];
-  const input = prompt(`更新 ${p.id} 的模型列表(逗号分隔多个,清空则删除全部模型):`, p.models.join(", "));
+  const input = prompt(`更新 ${p.id} 的模型列表（逗号分隔多个，清空则删除全部模型）：`, p.models.join(", "));
   if (input === null) return;
   await api("/api/agent/pi/providers", { method: "POST", body: JSON.stringify({ action: "update", id: p.id, models: input.trim() }) });
-  toast("✅ 模型列表已更新");
+  toast("模型列表已更新");
   await loadState();
 }
 
 async function delPiProvider(id) {
-  if (!confirm(`删除 provider「${id}」?(${id} 的模型将不可用)`)) return;
+  if (!confirm(`删除 Provider「${id}」？（${id} 的模型将不可用）`)) return;
   await api("/api/agent/pi/providers", { method: "POST", body: JSON.stringify({ action: "delete", id }) });
   toast("已删除 " + id);
   await loadState();
@@ -712,7 +681,7 @@ async function addPiProvider() {
     newApiKey: $("c-pi-npkey").value.trim(),
     models: $("c-pi-npmodels").value.trim(),
   })});
-  toast("✅ Provider 已添加");
+  toast("Provider 已添加");
   await loadState();
 }
 
@@ -720,21 +689,21 @@ async function saveCodex() {
   await api("/api/agent/codex/config", { method: "PUT", body: JSON.stringify({
     model: $("c-cx-model").value.trim(), modelProvider: $("c-cx-provider").value.trim(),
   })});
-  toast("✅ Codex 配置已保存(重启 codex 生效)");
+  toast("Codex 配置已保存（重启 Codex 生效）");
   await loadState();
 }
 
 async function saveCodexAuth() {
   const key = $("c-cx-apikey").value.trim();
-  if (!key) return toast("留空 = 不修改", true);
+  if (!key) return toast("留空＝不修改", true);
   await api("/api/agent/codex/auth", { method: "PUT", body: JSON.stringify({ apiKey: key === "none" ? "" : key }) });
-  toast("✅ Codex API Key 已保存");
+  toast("Codex API Key 已保存");
   await loadState();
 }
 
 function warnProfileRefs(r) {
   const refs = (r && r.profileRefs) || [];
-  return refs.length ? ` ⚠️ ${refs.join("、")} 的 model_provider 指向它,请检查对应 profile` : "";
+  return refs.length ? ` 注意：${refs.join("、")} 的 model_provider 指向它，请检查对应 profile` : "";
 }
 
 async function useCodexProvider(id) {
@@ -746,9 +715,9 @@ async function useCodexProvider(id) {
     if (models.length === 1) model = models[0];
     else {
       const input = prompt(
-        `${id} 有 ${models.length} 个模型,设哪个为默认?\n` +
+        `${id} 有 ${models.length} 个模型，设哪个为默认？\n` +
         models.map((m, i) => `${i + 1}. ${m}`).join("\n") +
-        "\n输入序号或模型 ID(直接确定选第 1 个):",
+        "\n输入序号或模型 ID（直接确定选第 1 个）：",
         models[0]
       );
       if (input === null) return;
@@ -757,50 +726,50 @@ async function useCodexProvider(id) {
       if (!model) return toast(`「${t}」不在 ${id} 的模型列表里`, true);
     }
   } else {
-    const input = prompt(`切到 provider「${id}」。\n该 provider 没配模型列表(可点「改模型」补),手输模型 ID(留空 = 保留当前 ${s.model || "未设置"}):`, s.model || "");
+    const input = prompt(`切到 Provider「${id}」。\n该 Provider 没配模型列表（可点「改模型」补），手输模型 ID（留空保留当前 ${s.model || "未设置"}）：`, s.model || "");
     if (input === null) return;
     model = input.trim();
   }
   const body = { modelProvider: id };
   if (model) body.model = model;
   await api("/api/agent/codex/config", { method: "PUT", body: JSON.stringify(body) });
-  toast(`✅ 默认已切到 ${id}${model ? " / " + model : ""}(重启 codex 生效)`);
+  toast(`默认已切到 ${id}${model ? " / " + model : ""}（重启 Codex 生效）`);
   await loadState();
 }
 
 async function editCodexModels(id) {
   const p = S.agents.codex.providers.find((x) => x.id === id);
-  const input = prompt(`更新 ${id} 的模型列表(逗号分隔多个,清空则删除列表):`, (p.models || []).join(", "));
+  const input = prompt(`更新 ${id} 的模型列表（逗号分隔多个，清空则删除列表）：`, (p.models || []).join(", "));
   if (input === null) return;
   await api("/api/agent/codex/providers", { method: "POST", body: JSON.stringify({ action: "update", id, models: input.trim() }) });
-  toast("✅ 模型列表已更新");
+  toast("模型列表已更新");
   await loadState();
 }
 
 async function genCodexProfile(id) {
   const r = await api("/api/agent/codex/providers", { method: "POST", body: JSON.stringify({ action: "gen-profile", id }) });
   const b = (r && r.bundle) || {};
-  toast(`✅ 已生成 /model 配置(${(b.models || []).length} 个模型)\n用法: ${b.usage || "codex --profile " + id}`, false);
+  toast(`已生成 /model 配置（${(b.models || []).length} 个模型）\n用法：${b.usage || "codex --profile " + id}`, false);
   await loadState();
 }
 
 async function editCodexProvider(id) {
   const p = S.agents.codex.providers.find((x) => x.id === id);
-  const url = prompt(`更新 ${id} 的 base_url:`, p.baseUrl);
+  const url = prompt(`更新 ${id} 的 base_url：`, p.baseUrl);
   if (url === null) return;
-  const env = prompt(`更新 ${id} 的 env_key(环境变量名;留空 = 使用 auth.json 的 key):`, p.envKey);
+  const env = prompt(`更新 ${id} 的 env_key（环境变量名，留空使用 auth.json 的密钥）：`, p.envKey);
   if (env === null) return;
-  const wire = prompt(`更新 ${id} 的 wire_api(codex 0.146+ 仅支持 responses):`, p.wireApi || "responses");
+  const wire = prompt(`更新 ${id} 的 wire_api（Codex 0.146+ 仅支持 responses）：`, p.wireApi || "responses");
   if (wire === null) return;
   const r = await api("/api/agent/codex/providers", { method: "POST", body: JSON.stringify({
     action: "update", id, baseUrl: url.trim(), envKey: env.trim(), wireApi: wire.trim(),
   })});
-  toast("✅ Provider 已更新" + warnProfileRefs(r));
+  toast("Provider 已更新" + warnProfileRefs(r));
   await loadState();
 }
 
 async function delCodexProvider(id) {
-  if (!confirm(`删除 provider「${id}」?(config.toml 中该表将被移除,带备份)`)) return;
+  if (!confirm(`删除 Provider「${id}」？（config.toml 中该表将被移除，带备份）`)) return;
   const r = await api("/api/agent/codex/providers", { method: "POST", body: JSON.stringify({ action: "delete", id }) });
   toast("已删除 " + id + warnProfileRefs(r));
   await loadState();
@@ -818,23 +787,23 @@ async function addCodexProvider() {
     models: $("c-cx-npmodels").value.trim(),
     wireApi: $("c-cx-npwire").value,
   })});
-  toast("✅ Provider 已添加" + warnProfileRefs(r));
+  toast("Provider 已添加" + warnProfileRefs(r));
   await loadState();
 }
 
 // ---------- Skills ----------
 async function createSkill() {
   const name = $("skill-new-name").value.trim();
-  if (!name) return toast("请填写 skill 名称", true);
+  if (!name) return toast("请填写 Skill 名称", true);
   await api(`/api/skills/${skillsAgent}`, { method: "POST", body: JSON.stringify({ action: "create", name }) });
-  toast(`✅ 已创建 ${name}(含 SKILL.md 模板)`);
+  toast(`已创建 ${name}（含 SKILL.md 模板）`);
   $("skill-new-name").value = "";
   await loadState();
 }
 
 // ---------- 插件 ----------
 async function delPiExt(name) {
-  if (!confirm(`删除 Pi 扩展「${name}」?(删除前自动备份)`)) return;
+  if (!confirm(`删除 Pi 扩展「${name}」？（独立执行，删除前自动备份，不提交其他草稿）`)) return;
   await api("/api/agent/pi/extensions", { method: "POST", body: JSON.stringify({ action: "delete", name }) });
   toast("已删除扩展 " + name);
   await loadState();
@@ -845,12 +814,12 @@ async function addCodexMcp() {
   const cmd = $("cx-mcp-cmd").value.trim();
   if (!name || !cmd) return toast("请填名称和启动命令", true);
   const r = await api("/api/agent/codex/mcp", { method: "POST", body: JSON.stringify({ action: "add", name, command: cmd }) });
-  toast("✅ MCP server 已添加" + (r.output ? "\n" + r.output : ""));
+  toast("MCP 服务已添加" + (r.output ? "\n" + r.output : ""));
   await loadState();
 }
 
 async function delCodexMcp() {
-  const name = prompt("要移除的 MCP server 名称:");
+  const name = prompt("要移除的 MCP 服务名称：");
   if (!name) return;
   const r = await api("/api/agent/codex/mcp", { method: "POST", body: JSON.stringify({ action: "remove", name: name.trim() }) });
   toast("已移除 " + name.trim() + (r.output ? "\n" + r.output : ""));
@@ -876,5 +845,7 @@ async function loadState() {
 </script>
 <script src="/model-check.js"></script>
 <script src="/cockpit.js"></script>
+<script src="/workspace.js"></script>
+<script src="/manage.js"></script>
 </body>
 </html>
