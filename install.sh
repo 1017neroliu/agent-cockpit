@@ -15,9 +15,9 @@ fi
 [ "$OS" = "Linux" ] || [ "$OS" = "Darwin" ] || { echo "❌ Windows 暂不支持,请手动运行 server/server.js"; exit 1; }
 
 # 完整安装到 ~/.agent-cockpit(启动器固定指向这里,避免 ~/.local/bin 副本路径错乱)
-rm -rf "$HOME/.agent-cockpit"
+# 升级只覆盖程序文件，保留配方、快照、加密密钥与审计记录。
 mkdir -p "$HOME/.agent-cockpit"
-cp -r "$SRC_DIR/bin" "$SRC_DIR/server" "$SRC_DIR/web" "$HOME/.agent-cockpit/"
+cp -r "$SRC_DIR/bin" "$SRC_DIR/server" "$SRC_DIR/web" "$SRC_DIR/integrations" "$HOME/.agent-cockpit/" || exit 1
 
 mkdir -p "$HOME/.local/bin"
 cp "$SRC_DIR/bin/agent-cockpit" "$HOME/.local/bin/agent-cockpit"
