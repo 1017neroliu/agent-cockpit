@@ -61,6 +61,7 @@ function handshake(config, home) {
 function diagnostics({ home, P, configPaths, run, bin, buildState, modelCheckConfig, readJson, servers }) {
   const latest = path.join(home, '.agent-cockpit/health/latest.json');
   async function check(options) {
+    const started = process.hrtime.bigint();
     const rows = [],
       state = await buildState();
     const add = (name, status, detail, tip = '') => rows.push({ name, status, detail, tip });
@@ -100,7 +101,7 @@ function diagnostics({ home, P, configPaths, run, bin, buildState, modelCheckCon
           a.providers.some((p) => p.id === a.settings.defaultProvider && p.apiKeySet);
         add(
           'Pi 登录态',
-          'warn',
+          login ? 'info' : 'warn',
           login ? '默认 Provider 已配置凭据，未验证有效性' : '未发现默认凭据',
           '使用 Pi 的 /login 检查登录状态。',
         );
@@ -125,7 +126,7 @@ function diagnostics({ home, P, configPaths, run, bin, buildState, modelCheckCon
           provider.model ||
           (id === 'claude-code' || a.settings.modelProvider === provider.id ? a.settings.model : '');
         if (!model || options.providers !== true) {
-          add(name, 'warn', model ? '未发起联网请求' : '没有可测试的模型', '配置模型并勾选 Provider 检测。');
+          add(name, model ? 'info' : 'warn', model ? '未发起联网请求' : '没有可测试的模型', '配置模型并勾选 Provider 检测。');
           continue;
         }
         try {
@@ -148,7 +149,7 @@ function diagnostics({ home, P, configPaths, run, bin, buildState, modelCheckCon
     for (const { agent, name, config } of await servers()) {
       const label = `${agent} MCP · ${name}`;
       if (options.mcp !== true || !config.command || config.disabled || config.enabled === false) {
-        add(label, 'warn', '跳过：未授权启动、已停用或非标准输入输出服务', '仅对可信的本地 stdio 服务执行握手。');
+        add(label, 'info', '跳过：未授权启动、已停用或非标准输入输出服务', '仅对可信的本地 stdio 服务执行握手。');
         continue;
       }
       const ok = await handshake(config, home).catch(() => false);
@@ -170,7 +171,7 @@ function diagnostics({ home, P, configPaths, run, bin, buildState, modelCheckCon
       if (state.notify.conf[k] !== 'yes') continue;
       const line = report?.stdout.split('\n').find((l) => l.startsWith(label));
       const status = !report
-        ? 'warn'
+        ? 'info'
         : !line || /✗|失败/.test(line)
           ? 'bad'
           : /HTTP 200|已发送/.test(line)
@@ -189,7 +190,7 @@ function diagnostics({ home, P, configPaths, run, bin, buildState, modelCheckCon
         '在通知页核对通道设置，并检查接收端。',
       );
     }
-    const data = { time: Date.now(), rows };
+    const data = { time: Date.now(), elapsedMs: Number((process.hrtime.bigint() - started) / 1000000n), rows };
     await atomic(latest, JSON.stringify(data));
     return data;
   }

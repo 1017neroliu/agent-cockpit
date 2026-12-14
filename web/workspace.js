@@ -12,12 +12,23 @@ function modal(title, html) {
   return d;
 }
 const healthSummary = (data) =>
-  ['bad', 'warn', 'ok']
+  ['bad', 'warn', 'ok', 'info']
     .map(
       (status, i) =>
-        `<span class="badge ${status}">${['异常', '待确认', '通过'][i]} ${data.rows.filter((r) => r.status === status).length}</span>`,
+        `<span class="badge ${status}">${['异常', '待确认', '通过', '信息'][i]} ${data.rows.filter((r) => r.status === status).length}</span>`,
     )
     .join(' ');
+function classifyHealth(data) {
+  if (Number.isFinite(data.elapsedMs)) return data;
+  return {
+    ...data,
+    rows: data.rows.map((r) =>
+      r.status === 'warn' && /^(未发起联网请求|未发送测试|跳过：|默认 Provider 已配置凭据)/.test(r.detail)
+        ? { ...r, status: 'info' }
+        : r,
+    ),
+  };
+}
 function healthLabel(data) {
   $('health-label').innerHTML = data.time
     ? `最近全检　${healthSummary(data)}　${esc(formatTime(data.time))}`
@@ -28,18 +39,20 @@ async function healthCenter() {
     '健康检查中心',
     `<p class="muted">默认检查配置语法、CLI 版本和登录态。以下操作需要额外授权，请仅选择可信服务。</p>
     <div class="row choices"><label><input type="checkbox" name="providers"> 每个 Provider 测试一个模型，可能计费</label><label><input type="checkbox" name="mcp"> 启动本地 MCP 握手</label><label><input type="checkbox" name="notify"> 发送真实测试通知</label></div>
-    <div class="row"><button class="btn primary" id="check-now">一键全检</button><span id="check-count"></span></div><div id="check-rows"></div>`,
+    <div class="row"><button class="btn primary" id="check-now">一键全检</button><span id="check-count"></span></div><p class="muted">待确认包括缺少配置或无法判定的结果。信息包括跳过的可选检测和仅确认已配置的凭据，不计入通过或异常。</p><div id="check-rows"></div>`,
   );
   const render = (data) => {
+    // 兼容尚未重跑全检的旧报告，只调整展示分类。
+    data = classifyHealth(data);
     if (!d.open) return;
     healthLabel(data);
     $('check-count').innerHTML = data.time
-      ? `最近全检 ${esc(formatTime(data.time))}　${healthSummary(data)}`
+      ? `最近全检 ${esc(formatTime(data.time))}　耗时 ${Number.isFinite(data.elapsedMs) ? data.elapsedMs + ' 毫秒' : '—（旧记录）'}　${healthSummary(data)}`
       : '尚未执行全检，总览仅显示静态检查。';
     $('check-rows').innerHTML = data.rows
       .map(
         (r) =>
-          `<details class="record"><summary><span class="badge ${r.status}">${{ ok: '通过', bad: '异常', warn: '待确认' }[r.status]}</span> ${esc(r.name)}</summary><p>${esc(r.detail)}</p>${r.status === 'ok' ? '' : `<p class="muted">${esc(r.tip)}</p>`}</details>`,
+          `<details class="record"><summary><span class="badge ${r.status}">${{ ok: '通过', bad: '异常', warn: '待确认', info: '信息' }[r.status]}</span> ${esc(r.name)}</summary><p>${esc(r.detail)}</p>${r.status === 'ok' ? '' : `<p class="muted">${esc(r.tip)}</p>`}</details>`,
       )
       .join('');
   };
@@ -386,6 +399,6 @@ function mountWorkspace() {
       commandSearch().catch(reportFailure);
     }
   });
-  api('/api/health').then(healthLabel).catch(reportFailure);
+  api('/api/health').then(classifyHealth).then(healthLabel).catch(reportFailure);
 }
 mountWorkspace();

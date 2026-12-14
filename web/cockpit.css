@@ -279,5 +279,7 @@ dialog .record.empty { padding:18px; }
 dialog input[type=number] { min-width:95px; max-width:210px; }
 #prices { margin-left:auto; }
 @media(max-width:600px){dialog.cockpit-dialog{padding:16px;} #prices{margin-left:0;} .batch label{flex-wrap:wrap;} }
+.badge.info { color:var(--fg2); }
+#check-count { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .diff .added { background:#3fb95014; }
 .diff .removed { background:#f8514914; }
